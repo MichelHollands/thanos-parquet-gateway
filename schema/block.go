@@ -28,15 +28,22 @@ type Meta struct {
 func SplitBlockPath(name string) (string, string, bool) {
 	var (
 		year, month, day int
+		externalLabels   string
 		file             string
 	)
-	n, err := fmt.Sscanf(name, dateFormat+"/%s", &year, &month, &day, &file)
-	if err != nil {
+
+	// Try parsing the new format with the hashed label
+	n, err := fmt.Sscanf(name, dateFormat+"/%s/%s", &year, &month, &day, &externalLabels, &file)
+	if err == nil && n == 5 {
+		return filepath.Join(fmt.Sprintf(dateFormat, year, month, day), externalLabels), file, true
+	}
+
+	// Fallback to the original format
+	n, err = fmt.Sscanf(name, dateFormat+"/%s", &year, &month, &day, &file)
+	if err != nil || n != 4 {
 		return "", "", false
 	}
-	if n != 4 {
-		return "", "", false
-	}
+
 	return filepath.Dir(name), file, true
 }
 
@@ -55,7 +62,7 @@ func DayFromBlockName(blk string) (time.Time, error) {
 	return time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC), nil
 }
 
-func BlockNameForDay(t time.Time) (string, error) {
+func BlockNameForDay(t time.Time, externalLabelValue string) (string, error) {
 	if t.Location() != time.UTC {
 		return "", fmt.Errorf("block start time %s must be in UTC", t)
 	}
@@ -63,7 +70,12 @@ func BlockNameForDay(t time.Time) (string, error) {
 		return "", fmt.Errorf("block start time %s must be aligned to a day", t)
 	}
 	year, month, day := t.Date()
-	return fmt.Sprintf(dateFormat, year, int(month), day), nil
+	if externalLabelValue == "" {
+		// Use the original format if no external label is provided
+		return fmt.Sprintf(dateFormat, year, int(month), day), nil
+	}
+	// Include the hashed label in the block name
+	return fmt.Sprintf(dateFormat, year, int(month), day) + "/" + externalLabelValue, nil
 }
 
 func LabelsPfileNameForShard(name string, shard int) string {
