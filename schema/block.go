@@ -7,6 +7,8 @@ package schema
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
@@ -25,26 +27,29 @@ type Meta struct {
 	ColumnsForName map[string][]string
 }
 
-func SplitBlockPath(name string) (string, string, bool) {
-	var (
-		year, month, day int
-		externalLabels   string
-		file             string
-	)
-
-	// Try parsing the new format with the hashed label
-	n, err := fmt.Sscanf(name, dateFormat+"/%s/%s", &year, &month, &day, &externalLabels, &file)
-	if err == nil && n == 5 {
-		return filepath.Join(fmt.Sprintf(dateFormat, year, month, day), externalLabels), file, true
+func SplitBlockPath(p string) (string, string, bool) {
+	parts := strings.Split(p, "/")
+	if len(parts) < 4 {
+		return "", "", false
 	}
-
-	// Fallback to the original format
-	n, err = fmt.Sscanf(name, dateFormat+"/%s", &year, &month, &day, &file)
-	if err != nil || n != 4 {
+	// Validate date parts.
+	if _, err := strconv.Atoi(parts[0]); err != nil {
+		return "", "", false
+	}
+	if _, err := strconv.Atoi(parts[1]); err != nil {
+		return "", "", false
+	}
+	if _, err := strconv.Atoi(parts[2]); err != nil {
 		return "", "", false
 	}
 
-	return filepath.Dir(name), file, true
+	// Hashed form: yyyy/mm/dd/<hash>/<file>
+	if len(parts) >= 5 {
+		return filepath.Join(parts[0], parts[1], parts[2], parts[3]), parts[len(parts)-1], true
+	}
+
+	// Plain form: yyyy/mm/dd/<file>
+	return filepath.Join(parts[0], parts[1], parts[2]), parts[3], true
 }
 
 func DayFromBlockName(blk string) (time.Time, error) {
