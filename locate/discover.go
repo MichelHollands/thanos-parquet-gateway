@@ -8,7 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-
+	"io"
 	"maps"
 	"math"
 	"slices"
@@ -16,11 +16,14 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/thanos-io/objstore"
 	"github.com/thanos-io/thanos/pkg/block/metadata"
 	"github.com/thanos-io/thanos/pkg/compact/downsample"
 
+	"github.com/thanos-io/thanos-parquet-gateway/proto/metapb"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
 )
 
@@ -71,7 +74,6 @@ func (s *Discoverer) Metas() map[string]schema.Meta {
 
 func (s *Discoverer) Discover(ctx context.Context) error {
 	m := make(map[string][]string)
-
 	err := s.bkt.Iter(ctx, "", func(n string) error {
 		id, file, ok := schema.SplitBlockPath(n)
 		if !ok {
@@ -81,11 +83,7 @@ func (s *Discoverer) Discover(ctx context.Context) error {
 		return nil
 	}, objstore.WithRecursiveIter())
 	if err != nil {
-		return fmt.Errorf("iterate: %w", err)
-	}
-
-	hasMeta := func(files []string) bool {
-		return slices.Contains(files, schema.MetaFile)
+		return err
 	}
 
 	type metaOrError struct {
@@ -100,14 +98,17 @@ func (s *Discoverer) Discover(ctx context.Context) error {
 		workerC := make(chan string, s.concurrency)
 		go func() {
 			defer close(workerC)
-			for id, files := range m {
-				if !hasMeta(files) {
+
+			for k, v := range m {
+				if !slices.Contains(v, schema.MetaFile) {
+					// skip incomplete block
 					continue
 				}
-				if _, exists := s.metas[id]; exists {
+				if _, ok := s.metas[k]; ok {
+					// we already got the block
 					continue
 				}
-				workerC <- id
+				workerC <- k
 			}
 		}()
 
@@ -118,86 +119,98 @@ func (s *Discoverer) Discover(ctx context.Context) error {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				for id := range workerC {
-					meta, err := readMetaPB(ctx, s.bkt, id)
+				for k := range workerC {
+					meta, err := readMetaFile(ctx, s.bkt, k)
 					if err != nil {
-						metaC <- metaOrError{err: fmt.Errorf("read meta %s: %w", id, err)}
-						continue
+						metaC <- metaOrError{err: fmt.Errorf("unable to read meta file for %q: %w", k, err)}
+					} else {
+						metaC <- metaOrError{m: meta}
 					}
-					// Ensure uniqueness.
-					meta.Name = id
+					meta.Name = k
 					metaC <- metaOrError{m: meta}
 				}
+
 			}()
 		}
 	}()
 
-	active := make(map[string]struct{})
-	for id, files := range m {
-		if hasMeta(files) {
-			active[id] = struct{}{}
+	am := make(map[string]struct{})
+	for k, v := range m {
+		if !slices.Contains(v, schema.MetaFile) {
+			// skip incomplete block
+			continue
 		}
+		am[k] = struct{}{}
 	}
 
-	newMetas := make(map[string]schema.Meta)
-	for mo := range metaC {
-		if mo.err != nil {
-			return mo.err
+	nm := make(map[string]schema.Meta)
+	for m := range metaC {
+		if m.err != nil {
+			return fmt.Errorf("unable to read meta: %w", m.err)
 		}
-		newMetas[mo.m.Name] = mo.m
+		nm[m.m.Name] = m.m
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for k, v := range newMetas {
-		s.metas[k] = v
-	}
+	maps.Copy(s.metas, nm)
 
-	// Prune stale.
+	// delete metas that are no longer in the bucket
 	maps.DeleteFunc(s.metas, func(k string, _ schema.Meta) bool {
-		_, ok := active[k]
+		_, ok := am[k]
 		return !ok
 	})
+
+	if len(s.metas) != 0 {
+		mint, maxt := int64(math.MaxInt64), int64(math.MinInt64)
+		for _, v := range s.metas {
+			mint = min(mint, v.Mint)
+			maxt = max(maxt, v.Maxt)
+		}
+		syncMinTime.WithLabelValues(whatDiscoverer).Set(float64(mint))
+		syncMaxTime.WithLabelValues(whatDiscoverer).Set(float64(maxt))
+	}
+	syncLastSuccessfulTime.WithLabelValues(whatDiscoverer).SetToCurrentTime()
 
 	return nil
 }
 
-// func readMetaFile(ctx context.Context, bkt objstore.Bucket, name string) (schema.Meta, error) {
-// 	mfile := schema.MetaFileNameForBlock(name)
-// 	if _, err := bkt.Attributes(ctx, mfile); err != nil {
-// 		return schema.Meta{}, fmt.Errorf("unable to attr %s: %w", mfile, err)
-// 	}
-// 	rdr, err := bkt.Get(ctx, mfile)
-// 	if err != nil {
-// 		return schema.Meta{}, fmt.Errorf("unable to get %s: %w", mfile, err)
-// 	}
-// 	defer rdr.Close()
+func readMetaFile(ctx context.Context, bkt objstore.Bucket, name string) (schema.Meta, error) {
+	mfile := schema.MetaFileNameForBlock(name)
+	if _, err := bkt.Attributes(ctx, mfile); err != nil {
+		return schema.Meta{}, fmt.Errorf("unable to attr %s: %w", mfile, err)
+	}
+	rdr, err := bkt.Get(ctx, mfile)
+	if err != nil {
+		return schema.Meta{}, fmt.Errorf("unable to get %s: %w", mfile, err)
+	}
+	defer rdr.Close()
 
-// 	metaBytes, err := io.ReadAll(rdr)
-// 	if err != nil {
-// 		return schema.Meta{}, fmt.Errorf("unable to read %s: %w", mfile, err)
-// 	}
+	metaBytes, err := io.ReadAll(rdr)
+	if err != nil {
+		return schema.Meta{}, fmt.Errorf("unable to read %s: %w", mfile, err)
+	}
 
-// 	metapb := &metapb.Metadata{}
-// 	if err := proto.Unmarshal(metaBytes, metapb); err != nil {
-// 		return schema.Meta{}, fmt.Errorf("unable to read %s: %w", mfile, err)
-// 	}
+	metapb := &metapb.Metadata{}
+	if err := proto.Unmarshal(metaBytes, metapb); err != nil {
+		return schema.Meta{}, fmt.Errorf("unable to read %s: %w", mfile, err)
+	}
 
-// 	// for version == 0
-// 	m := make(map[string][]string, len(metapb.GetColumnsForName()))
-// 	for k, v := range metapb.GetColumnsForName() {
-// 		m[k] = v.GetColumns()
-// 	}
-// 	return schema.Meta{
-// 		Version:        int(metapb.GetVersion()),
-// 		Name:           name,
-// 		Mint:           metapb.GetMint(),
-// 		Maxt:           metapb.GetMaxt(),
-// 		Shards:         metapb.GetShards(),
-// 		ColumnsForName: m,
-// 	}, nil
-// }
+	// for version == 0
+	m := make(map[string][]string, len(metapb.GetColumnsForName()))
+	for k, v := range metapb.GetColumnsForName() {
+		m[k] = v.GetColumns()
+	}
+	return schema.Meta{
+		Version:        int(metapb.GetVersion()),
+		Name:           name,
+		Mint:           metapb.GetMint(),
+		Maxt:           metapb.GetMaxt(),
+		Shards:         metapb.GetShards(),
+		ColumnsForName: m,
+	}, nil
+}
 
 type tsdbDiscoveryConfig struct {
 	concurrency int
