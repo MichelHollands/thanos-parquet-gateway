@@ -75,10 +75,14 @@ func (opts *bucketOpts) registerServeFlags(cmd *kingpin.CmdClause) {
 }
 
 func (opts *tracingOpts) registerServeFlags(cmd *kingpin.CmdClause) {
-	cmd.Flag("tracing.exporter.type", "type of tracing exporter").Default("STDOUT").EnumVar(&opts.exporterType, "JAEGER", "STDOUT")
+	cmd.Flag("tracing.exporter.type", "type of tracing exporter").Default("STDOUT").EnumVar(&opts.exporterType, "JAEGER", "STDOUT", "OTLP")
 	cmd.Flag("tracing.jaeger.endpoint", "endpoint to send traces, eg. https://example.com:4318/v1/traces").StringVar(&opts.jaegerEndpoint)
+	cmd.Flag("tracing.otlp.endpoint", "OTLP endpoint to send traces, eg. otel-collector:4317").StringVar(&opts.otlpEndpoint)
+	cmd.Flag("tracing.otlp.protocol", "OTLP protocol (grpc or http)").Default("grpc").EnumVar(&opts.otlpProtocol, "http", "grpc")
+	cmd.Flag("tracing.otlp.header", "OTLP headers (key=value)").StringMapVar(&opts.otlpHeaders)
 	cmd.Flag("tracing.sampling.param", "sample of traces to send").Default("0.1").Float64Var(&opts.samplingParam)
 	cmd.Flag("tracing.sampling.type", "type of sampling").Default("PROBABILISTIC").EnumVar(&opts.samplingType, "PROBABILISTIC", "ALWAYS", "NEVER")
+	cmd.Flag("tracing.service.name", "service name for tracing").Default("parquet-gateway").StringVar(&opts.serviceName)
 }
 
 func (opts *discoveryOpts) registerServeFlags(cmd *kingpin.CmdClause) {

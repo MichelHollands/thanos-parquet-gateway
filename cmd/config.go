@@ -17,6 +17,8 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/jaeger"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/exporters/stdout/stdouttrace"
 	"go.opentelemetry.io/otel/sdk/resource"
 	"go.opentelemetry.io/otel/sdk/trace"
@@ -127,8 +129,15 @@ type tracingOpts struct {
 	// jaeger opts
 	jaegerEndpoint string
 
+	// otlp opts
+	otlpEndpoint string
+	otlpProtocol string
+	otlpHeaders  map[string]string
+
 	samplingParam float64
 	samplingType  string
+
+	serviceName string
 }
 
 func setupTracing(ctx context.Context, opts tracingOpts) error {
@@ -147,6 +156,32 @@ func setupTracing(ctx context.Context, opts tracingOpts) error {
 		if err != nil {
 			return err
 		}
+	case "OTLP":
+		if opts.otlpProtocol == "grpc" {
+			clientOpts := []otlptracegrpc.Option{
+				otlptracegrpc.WithEndpoint(opts.otlpEndpoint),
+				otlptracegrpc.WithInsecure(),
+			}
+			if len(opts.otlpHeaders) > 0 {
+				clientOpts = append(clientOpts, otlptracegrpc.WithHeaders(opts.otlpHeaders))
+			}
+			exporter, err = otlptracegrpc.New(ctx, clientOpts...)
+			if err != nil {
+				return err
+			}
+		} else {
+			clientOpts := []otlptracehttp.Option{
+				otlptracehttp.WithEndpoint(opts.otlpEndpoint),
+				otlptracehttp.WithInsecure(),
+			}
+			if len(opts.otlpHeaders) > 0 {
+				clientOpts = append(clientOpts, otlptracehttp.WithHeaders(opts.otlpHeaders))
+			}
+			exporter, err = otlptracehttp.New(ctx, clientOpts...)
+			if err != nil {
+				return err
+			}
+		}
 	default:
 		return fmt.Errorf("invalid exporter type %s", opts.exporterType)
 	}
@@ -163,7 +198,7 @@ func setupTracing(ctx context.Context, opts tracingOpts) error {
 	}
 	r, err := resource.New(ctx,
 		resource.WithAttributes(
-			semconv.ServiceName("parquet-gateway"),
+			semconv.ServiceName(opts.serviceName),
 			semconv.ServiceVersion("v0.0.0"),
 		),
 	)
