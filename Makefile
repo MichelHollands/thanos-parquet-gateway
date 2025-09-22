@@ -8,7 +8,8 @@ BUILD_USER ?= $(shell whoami)@$(shell hostname)
 BUILD_DATE ?= $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
 
 # Docker variables
-DOCKER_IMAGE_REPO ?= quay.io/thanos-io/thanos-parquet-gateway
+# DOCKER_IMAGE_REPO ?= quay.io/thanos-io/thanos-parquet-gateway # TODO(gsharpe): Revert before merging to public thanos-parquet-gateway
+DOCKER_IMAGE_REPO ?= docker-sandbox.artifactory.push.tools.roku.com/gsharpe/thanos-parquet-gateway
 DOCKER_IMAGE_TAG ?= latest
 DOCKER_CI_TAG ?= $(shell git rev-parse --short HEAD)
 DOCKER_PLATFORM ?= linux/amd64,linux/arm64
