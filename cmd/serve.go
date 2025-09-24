@@ -28,6 +28,7 @@ import (
 
 	_ "github.com/mostynb/go-grpc-compression/snappy"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
@@ -222,6 +223,7 @@ func setupThanosAPI(g *run.Group, log *slog.Logger, db *cfdb.DB, opts apiOpts, q
 		grpc.StatsHandler(otelgrpc.NewServerHandler(otelgrpc.WithPropagators(autoprop.NewTextMapPropagator()))),
 		grpc.UnaryInterceptor(cfgrpc.ServerMetrics.UnaryServerInterceptor()),
 		grpc.StreamInterceptor(cfgrpc.ServerMetrics.StreamServerInterceptor()),
+		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionAge: 5 * time.Second, Timeout: 5 * time.Second}),
 	)
 
 	queryServer := cfgrpc.NewQueryServer(
