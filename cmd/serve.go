@@ -223,7 +223,14 @@ func setupThanosAPI(g *run.Group, log *slog.Logger, db *cfdb.DB, opts apiOpts, q
 		grpc.StatsHandler(otelgrpc.NewServerHandler(otelgrpc.WithPropagators(autoprop.NewTextMapPropagator()))),
 		grpc.UnaryInterceptor(cfgrpc.ServerMetrics.UnaryServerInterceptor()),
 		grpc.StreamInterceptor(cfgrpc.ServerMetrics.StreamServerInterceptor()),
-		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionAge: 10 * time.Second, Timeout: 5 * time.Second}),
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			MaxConnectionAge: 30 * time.Second,
+			Timeout:          5 * time.Second,
+		}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             5 * time.Second, // Minimum time clients should wait between pings
+			PermitWithoutStream: false,           // Allow pings even when there are no active streams
+		}),
 	)
 
 	queryServer := cfgrpc.NewQueryServer(
