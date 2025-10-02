@@ -60,8 +60,7 @@ type bucketOpts struct {
 	s3SecretKey string
 	s3Insecure  bool
 	AWSSDKAuth  bool
-
-	retries int
+	retries     int
 }
 
 func setupBucket(log *slog.Logger, opts bucketOpts) (objstore.Bucket, error) {
@@ -130,14 +129,12 @@ type tracingOpts struct {
 	jaegerEndpoint string
 
 	// otlp opts
-	otlpEndpoint string
-	otlpProtocol string
-	otlpHeaders  map[string]string
-
+	otlpEndpoint  string
+	otlpProtocol  string
+	otlpHeaders   map[string]string
+	serviceName   string
 	samplingParam float64
 	samplingType  string
-
-	serviceName string
 }
 
 func setupTracing(ctx context.Context, opts tracingOpts) error {

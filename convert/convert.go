@@ -135,7 +135,6 @@ func ConvertTSDBBlock(
 	day time.Time,
 	blks []Convertible,
 	opts ...ConvertOption,
-
 ) (rerr error) {
 	cfg := &convertOpts{
 		rowGroupSize:        1_000_000,
