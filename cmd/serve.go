@@ -75,6 +75,8 @@ func (opts *bucketOpts) registerServeFlags(cmd *kingpin.CmdClause) {
 	cmd.Flag("storage.s3.secret_key", "secret key for s3").Default("").Envar("STORAGE_S3_SECRET_KEY").StringVar(&opts.s3SecretKey)
 	cmd.Flag("storage.s3.insecure", "use http").Default("false").BoolVar(&opts.s3Insecure)
 	cmd.Flag("storage.s3.aws-sdk-auth", "use AWS SDK authentication").Default("false").BoolVar(&opts.AWSSDKAuth)
+	cmd.Flag("storage.gcs.bucket", "GCS bucket").Default("").Envar("STORAGE_GCS_BUCKET").StringVar(&opts.gcsBucket)
+	cmd.Flag("storage.gcs.service_account", "Inline GCS service account JSON").Default("").Envar("STORAGE_GCS_SERVICE_ACCOUNT").StringVar(&opts.gcsServiceAccount)
 }
 
 func (opts *tracingOpts) registerServeFlags(cmd *kingpin.CmdClause) {

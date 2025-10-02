@@ -60,7 +60,12 @@ type bucketOpts struct {
 	s3SecretKey string
 	s3Insecure  bool
 	AWSSDKAuth  bool
-	retries     int
+
+	// gcs options
+	gcsBucket         string
+	gcsServiceAccount string
+
+	retries int
 }
 
 func setupBucket(log *slog.Logger, opts bucketOpts) (objstore.Bucket, error) {
@@ -94,6 +99,15 @@ func setupBucket(log *slog.Logger, opts bucketOpts) (objstore.Bucket, error) {
 			Insecure:   opts.s3Insecure,
 			MaxRetries: opts.retries,
 			AWSSDKAuth: opts.AWSSDKAuth,
+		}
+
+	case objstore.GCS:
+		subCfg = struct {
+			Bucket         string `yaml:"bucket"`
+			ServiceAccount string `yaml:"service_account"`
+		}{
+			Bucket:         opts.gcsBucket,
+			ServiceAccount: opts.gcsServiceAccount,
 		}
 	default:
 		return nil, fmt.Errorf("unknown bucket type: %s", prov)

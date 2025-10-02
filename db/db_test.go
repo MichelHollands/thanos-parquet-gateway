@@ -1353,7 +1353,7 @@ func storageToDBWithBkt(tb testing.TB, st *teststorage.TestStorage, bkt objstore
 
 	h := st.DB.Head()
 	day := time.UnixMilli(h.MinTime()).UTC()
-	if err := convert.ConvertTSDBBlock(ctx, bkt, day, []convert.Convertible{h}); err != nil {
+	if err := convert.ConvertTSDBBlock(ctx, "", bkt, day, []convert.Convertible{h}); err != nil {
 		tb.Fatal(err)
 	}
 

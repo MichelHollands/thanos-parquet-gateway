@@ -18,13 +18,13 @@ func TestMain(m *testing.M) {
 func TestBlockNameForDay(t *testing.T) {
 	t.Run("", func(t *testing.T) {
 		d := time.Unix(10, 0).UTC()
-		if _, err := BlockNameForDay(d); err == nil {
+		if _, err := BlockNameForDay(d, ""); err == nil {
 			t.Fatal("expected error, got none")
 		}
 	})
 	t.Run("", func(t *testing.T) {
 		d := time.Unix(0, 0).UTC()
-		b, err := BlockNameForDay(d)
+		b, err := BlockNameForDay(d, "")
 		if err != nil {
 			t.Fatal("unexpected error: ", err)
 		}
@@ -36,7 +36,7 @@ func TestBlockNameForDay(t *testing.T) {
 	})
 	t.Run("", func(t *testing.T) {
 		d := time.Unix(1732320000, 0).UTC()
-		b, err := BlockNameForDay(d)
+		b, err := BlockNameForDay(d, "")
 		if err != nil {
 			t.Fatal("unexpected error: ", err)
 		}

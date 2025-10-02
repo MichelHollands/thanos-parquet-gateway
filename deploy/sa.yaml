@@ -1,0 +1,10 @@
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: thanos-adeng-parquet
+  namespace: thanos-adeng
+  labels:
+    app: parque-gcs
+  annotations:
+    iam.gke.io/gcp-service-account: thanos-adeng-parquet@r6-cti-prd-rokumesh.iam.gserviceaccount.com
