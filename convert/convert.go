@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -35,17 +36,6 @@ type Convertible interface {
 	Chunks() (tsdb.ChunkReader, error)
 	Tombstones() (tombstones.Reader, error)
 	Meta() tsdb.BlockMeta
-	Dir() string
-	Close() error
-}
-
-// This is mostly used for testing when using tsdb.Head as Convertible.
-type HeadBlock struct {
-	*tsdb.Head
-}
-
-func (hb *HeadBlock) Dir() string {
-	return ""
 }
 
 type convertOpts struct {
@@ -142,7 +132,7 @@ func ConvertTSDBBlock(
 	ctx context.Context,
 	externalLabelValue string,
 	bkt objstore.Bucket,
-	day util.Date,
+	day time.Time,
 	blks []Convertible,
 	opts ...ConvertOption,
 ) (rerr error) {
@@ -160,9 +150,12 @@ func ConvertTSDBBlock(
 	for i := range opts {
 		opts[i](cfg)
 	}
-	start, end := day.MinT(), day.MaxT()
-	name := schema.BlockNameForDay(day, externalLabelValue)
-	rr, err := newIndexRowReader(ctx, start, end, blks, indexReaderOpts{
+	start, end := util.BeginOfDay(day), util.EndOfDay(day)
+	name, err := schema.BlockNameForDay(start, externalLabelValue)
+	if err != nil {
+		return fmt.Errorf("unable to get block name: %w", err)
+	}
+	rr, err := newIndexRowReader(ctx, start.UnixMilli(), end.UnixMilli(), blks, indexReaderOpts{
 		sortLabels:  cfg.sortLabels,
 		concurrency: cfg.encodingConcurrency,
 	})
@@ -173,8 +166,8 @@ func ConvertTSDBBlock(
 
 	converter := newConverter(
 		name,
-		start,
-		end,
+		start.UnixMilli(),
+		end.UnixMilli(),
 		rr,
 		bkt,
 		cfg.rowGroupSize,
