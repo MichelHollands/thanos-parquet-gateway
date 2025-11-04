@@ -67,20 +67,14 @@ func DayFromBlockName(blk string) (time.Time, error) {
 	return time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC), nil
 }
 
-func BlockNameForDay(t time.Time, externalLabelValue string) (string, error) {
-	if t.Location() != time.UTC {
-		return "", fmt.Errorf("block start time %s must be in UTC", t)
-	}
-	if !t.Equal(util.BeginOfDay(t)) {
-		return "", fmt.Errorf("block start time %s must be aligned to a day", t)
-	}
-	year, month, day := t.Date()
+func BlockNameForDay(d util.Date, externalLabelValue string) (string, error) {
+	year, month, day := d.ToTime().Date()
 	if externalLabelValue == "" {
-		// Use the original format if no external label is provided
 		return fmt.Sprintf(dateFormat, year, int(month), day), nil
+	} else {
+		return fmt.Sprintf(dateFormat, year, int(month), day) + "/" + externalLabelValue, nil
+
 	}
-	// Include the hashed label in the block name
-	return fmt.Sprintf(dateFormat, year, int(month), day) + "/" + externalLabelValue, nil
 }
 
 func LabelsPfileNameForShard(name string, shard int) string {
