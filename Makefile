@@ -11,7 +11,7 @@ BUILD_DATE ?= $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
 # DOCKER_IMAGE_REPO ?= quay.io/thanos-io/thanos-parquet-gateway # TODO(gsharpe): Revert before merging to public thanos-parquet-gateway
 DOCKER_IMAGE_REPO ?= docker-sandbox.artifactory.push.tools.roku.com/cti/rokumesh-observability/thanos-parquet-gateway
 DOCKER_IMAGE_TAG ?= latest
-DOCKER_CI_TAG ?= $(shell git rev-parse --short HEAD)
+DOCKER_CI_TAG ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "$${CI_COMMIT_SHORT_SHA:-unknown}")
 DOCKER_PLATFORM ?= linux/amd64,linux/arm64
 DOCKER_BUILDX_BUILDER ?= multi-arch-builder
 
@@ -43,7 +43,7 @@ lint: $(wildcard **/*.go)
 	@echo ">> running lint..."
 	$(REVIVE) -config revive.toml ./...
 	$(MODERNIZE) -test ./...
-	find . -name '*.go' ! -path './proto/*' | xargs $(GOIMPORTS) -l -w -local $(head -n 1 go.mod | cut -d ' ' -f 2)
+	find . -name '*.go' ! -path './proto/*' ! -path './.cache/*' | xargs $(GOIMPORTS) -l -w -local $(head -n 1 go.mod | cut -d ' ' -f 2)
 
 test-norace: $(wildcard **/*.go)
 	@echo ">> running tests without checking for races..."
@@ -55,7 +55,7 @@ test: $(wildcard **/*.go)
 	@mkdir -p .cover
 	$(GO) test -v -tags stringlabels -race -short -count=1 ./... -coverprofile .cover/cover.out
 
-parquet-gateway: $(shell find . -type f -name '*.go')
+parquet-gateway: $(shell find . -type f -name '*.go' ! -path './.cache/*')
 	@echo ">> building binaries..."
 	@$(GO) build $(GO_BUILD_ARGS) -o parquet-gateway github.com/thanos-io/thanos-parquet-gateway/cmd
 
@@ -66,7 +66,7 @@ proto/metapb/meta.pb.go: proto/metapb/meta.proto
 	@$(PROTOC) -I=proto/metapb/ --go_out=paths=source_relative:./proto/metapb/ proto/metapb/meta.proto
 
 # Docker targets
-docker-build-local:
+docker-build-test-local:
 	@echo ">> building docker image (local)"
 	@docker build \
 		--build-arg VERSION=$(VERSION) \
@@ -75,8 +75,10 @@ docker-build-local:
 		--build-arg BUILD_USER=$(BUILD_USER) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
 		-t $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG) .
+	@echo ">> testing docker image"
+	@docker run --rm $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG)
 
-docker-build:
+docker-buildx-build:
 	@echo ">> building docker image"
 	@docker buildx create --name $(DOCKER_BUILDX_BUILDER) --use || true
 	@docker buildx build --platform=$(DOCKER_PLATFORM) \
@@ -89,11 +91,7 @@ docker-build:
 		-t $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG) \
 		--load .
 
-docker-test:
-	@echo ">> testing docker image"
-	@docker run --rm $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG) --version
-
-docker-push:
+docker-buildx-push:
 	@echo ">> pushing docker image"
 	@docker buildx build --platform=$(DOCKER_PLATFORM) \
 		--build-arg VERSION=$(VERSION) \
@@ -105,7 +103,7 @@ docker-push:
 		-t $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG) \
 		--push .
 
-docker-manifest:
+docker-buildx-manifest-push:
 	@echo ">> creating docker manifest"
 	@docker buildx imagetools create -t $(DOCKER_IMAGE_REPO):$(DOCKER_IMAGE_TAG) $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG)
 
