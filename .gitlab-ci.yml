@@ -17,6 +17,7 @@ stages:
   - build
   - docker-build-test-local
   - docker-build
+  - docker-push
   - release
 
 services:
@@ -43,7 +44,6 @@ dependencies:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_PIPELINE_SOURCE == "web"
 
 # Linting stage
 lint:
@@ -112,7 +112,6 @@ build:
   allow_failure: false
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_PIPELINE_SOURCE == "web"
 
 # Docker build and test local stage
 docker-build-test-local:
@@ -126,15 +125,12 @@ docker-build-test-local:
     - make docker-build-test-local
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_PIPELINE_SOURCE == "web"
 
 # Docker buildx build, push and manifest stages
 docker-buildx-build:
   stage: docker-build
   services:
     - docker:dind
-  before_script:
-    - docker info
   script:
     - make docker-buildx-build
   rules:
@@ -142,12 +138,10 @@ docker-buildx-build:
     - if: $CI_PIPELINE_SOURCE == "web"
 
 docker-buildx-push:
-  stage: docker-build
+  stage: docker-push
   needs: ["docker-buildx-build"]
   services:
     - docker:dind
-  before_script:
-    - docker info
   script:
     - make docker-buildx-push
   rules:
@@ -155,7 +149,7 @@ docker-buildx-push:
     - if: $CI_PIPELINE_SOURCE == "web"
 
 docker-buildx-manifest-push:
-  stage: docker-build
+  stage: docker-push
   needs: ["docker-buildx-push"]
   services:
     - docker:dind

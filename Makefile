@@ -80,7 +80,9 @@ docker-build-test-local:
 
 docker-buildx-build:
 	@echo ">> building docker image"
-	@docker buildx create --name $(DOCKER_BUILDX_BUILDER) --use || true
+	# for some reason the default context doesn't work (https://github.com/docker/buildx/issues/413#issuecomment-1145542637)
+	@docker context create builder
+	@docker buildx create --name $(DOCKER_BUILDX_BUILDER) --use builder || true
 	@docker buildx build --platform=$(DOCKER_PLATFORM) \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg REVISION=$(REVISION) \
@@ -89,10 +91,13 @@ docker-buildx-build:
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
 		-t $(DOCKER_IMAGE_REPO):$(DOCKER_IMAGE_TAG) \
 		-t $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG) \
-		--load .
+		--cache-to=type=registry,ref=$(DOCKER_IMAGE_REPO):buildcache,mode=max \
+		--output=type=cacheonly .
 
 docker-buildx-push:
 	@echo ">> pushing docker image"
+	@docker context create builder
+	@docker buildx create --name $(DOCKER_BUILDX_BUILDER) --use builder || true
 	@docker buildx build --platform=$(DOCKER_PLATFORM) \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg REVISION=$(REVISION) \
@@ -101,6 +106,7 @@ docker-buildx-push:
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
 		-t $(DOCKER_IMAGE_REPO):$(DOCKER_IMAGE_TAG) \
 		-t $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG) \
+		--cache-from=type=registry,ref=$(DOCKER_IMAGE_REPO):buildcache \
 		--push .
 
 docker-buildx-manifest-push:

@@ -3,3 +3,6 @@ parquet-gateway
 .blocks
 .data
 .cache
+.go
+.workspace
+.vscode
