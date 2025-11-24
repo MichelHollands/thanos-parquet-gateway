@@ -160,6 +160,7 @@ func ConvertTSDBBlock(
 	day util.Date,
 	blks []Convertible,
 	logger *slog.Logger,
+	tracker *ConversionTracker,
 	opts ...ConvertOption,
 ) (int, error) {
 	cfg := &convertOpts{
@@ -177,8 +178,12 @@ func ConvertTSDBBlock(
 	for i := range opts {
 		opts[i](cfg)
 	}
+	tracker.MarkConversionInProgress()
 	start, end := day.MinT(), day.MaxT()
 	name, err := schema.BlockNameForDay(day, externalLabelValue)
+	if err != nil {
+		return 0, fmt.Errorf("unable to create block name: %w", err)
+	}
 
 	shardedRowReaders, err := shardedIndexRowReader(ctx, start, end, blks, *cfg)
 	if err != nil {
@@ -225,6 +230,7 @@ func ConvertTSDBBlock(
 	if err := writeMetaFile(ctx, start, end, name, int64(len(shardedRowReaders)), bkt); err != nil {
 		return 0, fmt.Errorf("failed to write meta file: %w", err)
 	}
+	tracker.MarkConversionSuccess()
 	lastSuccessfulConvertTime.SetToCurrentTime()
 	return len(shardedRowReaders), nil
 }

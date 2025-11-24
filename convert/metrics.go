@@ -6,14 +6,205 @@ package convert
 
 import (
 	"errors"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 )
+
+// ConversionStatus represents the status of a conversion job
+type ConversionStatus int
+
+const (
+	StatusConversionStart      ConversionStatus = 0
+	StatusDownloadingBlocks    ConversionStatus = 1
+	StatusConversionInProgress ConversionStatus = 2
+	StatusConversionSuccess    ConversionStatus = 3
+	StatusConversionFailed     ConversionStatus = 4
+)
+
+func (s ConversionStatus) String() string {
+	switch s {
+	case StatusConversionStart:
+		return "conversion_start"
+	case StatusDownloadingBlocks:
+		return "downloading_blocks"
+	case StatusConversionInProgress:
+		return "conversion_in_progress"
+	case StatusConversionSuccess:
+		return "conversion_success"
+	case StatusConversionFailed:
+		return "conversion_failed"
+	default:
+		return "unknown"
+	}
+}
+
+// ConversionTracker manages the lifecycle of conversion job metrics
+type ConversionTracker struct {
+	date      util.Date
+	startTime time.Time
+	status    ConversionStatus
+	metricTTL time.Duration
+}
+
+// NewConversionTracker creates a new tracker for a conversion job
+func NewConversionTracker(date util.Date, metricTTL time.Duration) *ConversionTracker {
+	tracker := &ConversionTracker{
+		date:      date,
+		startTime: time.Now(),
+		status:    StatusConversionStart,
+		metricTTL: metricTTL,
+	}
+	return tracker
+}
+
+// setStatus sets the conversion status, ensuring all states are reported.
+func (ct *ConversionTracker) setStatus(s ConversionStatus) {
+	dateStr := ct.date.String()
+
+	statuses := []ConversionStatus{StatusDownloadingBlocks, StatusConversionInProgress, StatusConversionSuccess, StatusConversionFailed}
+	for _, status := range statuses {
+		value := 0
+		if status == s {
+			value = 1
+		}
+		conversionStatus.With(prometheus.Labels{
+			"date":   dateStr,
+			"status": status.String(),
+		}).Set(float64(value))
+	}
+}
+
+// cleanup removes the status metrics for the conversion after the TTL.
+func (ct *ConversionTracker) cleanup() {
+	if ct.metricTTL == 0 {
+		return
+	}
+
+	time.AfterFunc(ct.metricTTL, func() {
+		dateStr := ct.date.String()
+		statuses := []ConversionStatus{StatusDownloadingBlocks, StatusConversionInProgress, StatusConversionSuccess, StatusConversionFailed}
+		for _, status := range statuses {
+			conversionStatus.Delete(prometheus.Labels{
+				"date":   dateStr,
+				"status": status.String(),
+			})
+		}
+	})
+}
+
+// MarkDownloadingBlocks sets the conversion status to downloading blocks
+func (ct *ConversionTracker) MarkDownloadingBlocks() {
+	ct.setStatus(StatusDownloadingBlocks)
+	conversionStartTime.With(prometheus.Labels{
+		"date": ct.date.String(),
+	}).SetToCurrentTime()
+	activeConversions.With(prometheus.Labels{
+		"date": ct.date.String(),
+	}).Inc()
+}
+
+// MarkConversionInProgress sets the conversion status to in progress
+func (ct *ConversionTracker) MarkConversionInProgress() {
+	ct.setStatus(StatusConversionInProgress)
+}
+
+// MarkConversionSuccess marks the conversion as successful
+func (ct *ConversionTracker) MarkConversionSuccess() {
+	duration := time.Since(ct.startTime).Seconds()
+
+	ct.setStatus(StatusConversionSuccess)
+	defer ct.cleanup()
+
+	conversionEndTime.With(prometheus.Labels{
+		"date":   ct.date.String(),
+		"status": StatusConversionSuccess.String(),
+	}).SetToCurrentTime()
+	conversionDuration.With(prometheus.Labels{
+		"date":   ct.date.String(),
+		"status": StatusConversionSuccess.String(),
+	}).Observe(duration)
+
+	activeConversions.With(prometheus.Labels{}).Dec()
+
+	lastSuccessfulConvertTime.SetToCurrentTime()
+}
+
+// MarkConversionFailed marks the conversion as failed
+func (ct *ConversionTracker) MarkConversionFailed(errorType string) {
+	duration := time.Since(ct.startTime).Seconds()
+
+	ct.setStatus(StatusConversionFailed)
+	defer ct.cleanup()
+
+	conversionEndTime.With(prometheus.Labels{
+		"date":   ct.date.String(),
+		"status": StatusConversionFailed.String(),
+	}).SetToCurrentTime()
+	conversionDuration.With(prometheus.Labels{
+		"date":   ct.date.String(),
+		"status": StatusConversionFailed.String(),
+	}).Observe(duration)
+	conversionErrors.With(prometheus.Labels{
+		"date":       ct.date.String(),
+		"error_type": errorType,
+	}).Inc()
+
+	activeConversions.With(prometheus.Labels{}).Dec()
+}
 
 var (
 	lastSuccessfulConvertTime = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "last_successful_convert_time_unix_seconds",
 		Help: "The timestamp the last conversion ran successfully.",
+	})
+
+	conversionStatus = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "thanos_parquet_conversion_status",
+		Help: "Status of TSDB to Parquet conversion jobs. 1 for active status, 0 for others.",
+	}, []string{
+		"date",   // Date being converted (YYYY-MM-DD format)
+		"status", // Status string for readability
+	})
+
+	conversionStartTime = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "thanos_parquet_conversion_start_time_unix_seconds",
+		Help: "Start time of conversion jobs in Unix seconds",
+	}, []string{
+		"date",
+	})
+
+	activeConversions = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "thanos_parquet_active_conversions",
+		Help: "Number of currently active conversion jobs",
+	}, []string{
+		"date",
+	})
+
+	conversionEndTime = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "thanos_parquet_conversion_end_time_unix_seconds",
+		Help: "End time of conversion jobs in Unix seconds",
+	}, []string{
+		"date",
+		"status",
+	})
+
+	conversionDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "thanos_parquet_conversion_duration_seconds",
+		Help:    "Duration of TSDB to Parquet conversion jobs",
+		Buckets: prometheus.ExponentialBuckets(1, 2, 15), // 1s to ~9h
+	}, []string{
+		"date",
+		"status",
+	})
+
+	conversionErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "thanos_parquet_conversion_errors_total",
+		Help: "Total number of conversion errors by type",
+	}, []string{
+		"date",
+		"error_type",
 	})
 )
 
@@ -22,5 +213,11 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 
 	return errors.Join(
 		reg.Register(lastSuccessfulConvertTime),
+		reg.Register(conversionStatus),
+		reg.Register(conversionDuration),
+		reg.Register(conversionStartTime),
+		reg.Register(conversionEndTime),
+		reg.Register(activeConversions),
+		reg.Register(conversionErrors),
 	)
 }

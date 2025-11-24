@@ -90,7 +90,7 @@ func main() {
 
 func setupPrometheusRegistry() (*prometheus.Registry, error) {
 	reg := prometheus.NewRegistry()
-	registerer := prometheus.WrapRegistererWithPrefix("cf_metrics_", reg)
+	registerer := prometheus.WrapRegistererWithPrefix("pgw_metrics_", reg)
 
 	if err := errors.Join(
 		locate.RegisterMetrics(prometheus.WrapRegistererWithPrefix("locate_", registerer)),

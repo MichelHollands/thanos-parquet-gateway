@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -264,6 +265,39 @@ func advanceConversion(
 	)
 	// Process each step (day) one by one, keeping blocks shared between steps on disk.
 	for _, step := range plan.Steps {
+		tracker := convert.NewConversionTracker(step.Date, 2*time.Hour)
+		// Set up deferred cleanup to mark as failed if we exit with an error
+		defer func() {
+			if err != nil {
+				errorType := "unknown"
+				if errors.Is(err, context.Canceled) {
+					errorType = "context_canceled"
+				} else if errors.Is(err, context.DeadlineExceeded) {
+					errorType = "timeout"
+				} else {
+					// Try to categorize the error based on the message
+					errMsg := err.Error()
+					switch {
+					case strings.Contains(errMsg, "tsdb"):
+						errorType = "tsdb_error"
+					case strings.Contains(errMsg, "index"):
+						errorType = "index_error"
+					case strings.Contains(errMsg, "chunk"):
+						errorType = "chunk_error"
+					case strings.Contains(errMsg, "shard"):
+						errorType = "shard_error"
+					case strings.Contains(errMsg, "meta"):
+						errorType = "metadata_error"
+					case strings.Contains(errMsg, "bucket"):
+						errorType = "storage_error"
+					default:
+						errorType = "conversion_error"
+					}
+				}
+				tracker.MarkConversionFailed(errorType)
+			}
+		}()
+
 		// Close blocks that were open in the previous step but are no longer needed.
 		prevBlocks = closeUnused(log, step.Sources, prevBlocks)
 
@@ -273,6 +307,7 @@ func advanceConversion(
 		toDownload := blocksToDownload(step.Sources, prevBlocks)
 		log.Info("Blocks from previous step", slog.Any("ulids", ulidsFromConvertible(prevBlocks)))
 		log.Info("Blocks to download", slog.Any("ulids", ulidsFromMetas(toDownload)))
+		tracker.MarkDownloadingBlocks()
 		stepBlocks, err = downloadedBlocks(ctx, log, tsdbBkt, toDownload, blkDir, opts)
 		if err != nil {
 			// NOTE: we might have managed to open a few blocks, make sure to close them too.
@@ -305,7 +340,7 @@ func advanceConversion(
 			convert.WriteConcurrency(opts.writeConcurrency),
 			convert.ChunkBufferPool(parquet.NewFileBufferPool(bufferDir, "chunkbuf-*")),
 		}
-		if _, err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, log, convOpts...); err != nil {
+		if _, err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, log, tracker, convOpts...); err != nil {
 			closeBlocks(log, stepBlocks...)
 			return fmt.Errorf("unable to convert blocks for date %q: %s", step.Date, err)
 		}
