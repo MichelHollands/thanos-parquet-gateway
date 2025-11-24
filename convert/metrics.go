@@ -53,7 +53,6 @@ func NewConversionTracker(date util.Date, metricTTL time.Duration) *ConversionTr
 	tracker := &ConversionTracker{
 		date:      date,
 		startTime: time.Now(),
-		status:    StatusConversionStart,
 		metricTTL: metricTTL,
 	}
 	return tracker
@@ -63,7 +62,7 @@ func NewConversionTracker(date util.Date, metricTTL time.Duration) *ConversionTr
 func (ct *ConversionTracker) setStatus(s ConversionStatus) {
 	dateStr := ct.date.String()
 
-	statuses := []ConversionStatus{StatusDownloadingBlocks, StatusConversionInProgress, StatusConversionSuccess, StatusConversionFailed}
+	statuses := []ConversionStatus{StatusConversionStart, StatusDownloadingBlocks, StatusConversionInProgress, StatusConversionSuccess, StatusConversionFailed}
 	for _, status := range statuses {
 		value := 0
 		if status == s {
@@ -92,6 +91,11 @@ func (ct *ConversionTracker) cleanup() {
 			})
 		}
 	})
+}
+
+// MarkConversionStart sets the conversion status to start
+func (ct *ConversionTracker) MarkConversionStart() {
+	ct.setStatus(StatusConversionStart)
 }
 
 // MarkDownloadingBlocks sets the conversion status to downloading blocks
