@@ -53,6 +53,7 @@ func NewConversionTracker(date util.Date, metricTTL time.Duration) *ConversionTr
 	tracker := &ConversionTracker{
 		date:      date,
 		startTime: time.Now(),
+		status:    StatusConversionStart,
 		metricTTL: metricTTL,
 	}
 	return tracker
