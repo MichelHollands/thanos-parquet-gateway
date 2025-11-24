@@ -231,6 +231,7 @@ func ConvertTSDBBlock(
 		return 0, fmt.Errorf("failed to write meta file: %w", err)
 	}
 	tracker.MarkConversionSuccess()
+	lastSuccessfulConvertTime.SetToCurrentTime()
 	return len(shardedRowReaders), nil
 }
 
