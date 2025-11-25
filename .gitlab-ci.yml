@@ -1,5 +1,5 @@
 image: docker-prod.artifactory.tools.roku.com/cti/golang-multiarch-build:v1.24.2-2
-  
+
 variables:
   GITLAB_RUNNER: build-cti-group-runners
   GO_VERSION: "1.24"
@@ -144,19 +144,6 @@ docker-buildx-push:
     - docker:dind
   script:
     - make docker-buildx-push
-  rules:
-    - if: $CI_COMMIT_TAG
-    - if: $CI_PIPELINE_SOURCE == "web"
-
-docker-buildx-manifest-push:
-  stage: docker-push
-  needs: ["docker-buildx-push"]
-  services:
-    - docker:dind
-  before_script:
-    - docker info
-  script:
-    - make docker-buildx-manifest-push
   rules:
     - if: $CI_COMMIT_TAG
     - if: $CI_PIPELINE_SOURCE == "web"
