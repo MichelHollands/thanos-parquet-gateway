@@ -9,6 +9,7 @@ BUILD_DATE ?= $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
 
 # Docker variables
 # DOCKER_IMAGE_REPO ?= quay.io/thanos-io/thanos-parquet-gateway # TODO(gsharpe): Revert before merging to public thanos-parquet-gateway
+DOCKER_TEST_IMAGE_REPO ?= docker-sandbox.artifactory.push.tools.roku.com/cti/rokumesh-observability/thanos-parquet-gateway
 DOCKER_IMAGE_REPO ?= docker-prod.artifactory.push.tools.roku.com/cti/rokumesh-observability/thanos-parquet-gateway
 DOCKER_IMAGE_TAG ?= $(if $(shell git describe --exact-match --tags 2>/dev/null),$(VERSION),$(DOCKER_CI_TAG))
 DOCKER_CI_TAG ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "$${CI_COMMIT_SHORT_SHA:-unknown}")
@@ -75,15 +76,30 @@ docker-build-test-local:
 		--build-arg BRANCH=$(BRANCH) \
 		--build-arg BUILD_USER=$(BUILD_USER) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
-		-t $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG) .
+		-t $(DOCKER_TEST_IMAGE_REPO):$(DOCKER_CI_TAG) .
 	@echo ">> testing docker image"
-	@docker run --rm $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG)
+	@docker run --rm $(DOCKER_TEST_IMAGE_REPO):$(DOCKER_CI_TAG)
+
+# Used for local testing to push to sandbox artifactory
+docker-buildx-push-local:
+	@echo ">> pushing docker image"
+	# @docker context create builder
+	# @docker buildx create --name $(DOCKER_BUILDX_BUILDER) --use builder || true
+	@docker buildx build --platform=$(DOCKER_PLATFORM) \
+		--build-arg VERSION=$(VERSION) \
+		--build-arg REVISION=$(REVISION) \
+		--build-arg BRANCH=$(BRANCH) \
+		--build-arg BUILD_USER=$(BUILD_USER) \
+		--build-arg BUILD_DATE=$(BUILD_DATE) \
+		-t $(DOCKER_TEST_IMAGE_REPO):$(DOCKER_CI_TAG) \
+		--cache-from=type=registry,ref=$(DOCKER_TEST_IMAGE_REPO):buildcache \
+		--push .
 
 docker-buildx-build:
 	@echo ">> building docker image"
 	# for some reason the default context doesn't work (https://github.com/docker/buildx/issues/413#issuecomment-1145542637)
-	# @docker context create builder
-	# @docker buildx create --name $(DOCKER_BUILDX_BUILDER) --use builder || true
+	@docker context create builder
+	@docker buildx create --name $(DOCKER_BUILDX_BUILDER) --use builder || true
 	@docker buildx build --platform=$(DOCKER_PLATFORM) \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg REVISION=$(REVISION) \
