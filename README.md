@@ -80,3 +80,17 @@ parquet-gateway convert \
 ## Note
 
 The code has significant overlap with the work in "https://github.com/prometheus-community/parquet-common". We are in the process of upstreaming and eventually plan to use it as a library.
+
+## CI/CD
+
+### Releases
+
+Releases and tags are created manually in gitlab following semantic versioning
+- https://gitlab.eng.roku.com/cti/rokumesh-observability/thanos-parquet-gateway/-/releases
+
+Once the tag is created, a pipeline will be triggered which pushes the new image with the tag name as the version to `docker-prod` artifactory
+- https://docker-sandbox.artifactory.ctidev.roku.com/ui/repos/tree/General/docker-prod/cti/rokumesh-observability/thanos-parquet-gateway
+
+### Local Testing
+
+The make target `docker-buildx-push-local` can be used for building and pushing a test image to `docker-sandbox` artifactory. This image will be based on the commit id.
