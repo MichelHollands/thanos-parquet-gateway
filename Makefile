@@ -128,11 +128,6 @@ docker-buildx-push:
 		--cache-from=type=registry,ref=$(DOCKER_IMAGE_REPO):buildcache \
 		--push .
 
-docker-buildx-manifest-push:
-	@echo ">> creating docker manifest"
-	echo $(ARTIFACTORY_PASSWORD) | docker login -u $(ARTIFACTORY_USER) --password-stdin $(DOCKER_IMAGE_REPO)
-	@docker buildx imagetools create -t $(DOCKER_IMAGE_REPO):$(DOCKER_IMAGE_TAG) $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG)
-
 # Cross-compilation targets
 crossbuild:
 	@echo ">> cross-building binaries"
