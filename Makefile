@@ -9,7 +9,7 @@ BUILD_DATE ?= $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
 
 # Docker variables
 # DOCKER_IMAGE_REPO ?= quay.io/thanos-io/thanos-parquet-gateway # TODO(gsharpe): Revert before merging to public thanos-parquet-gateway
-DOCKER_TEST_IMAGE_REPO ?= docker-sandbox.artifactory.push.tools.roku.com/cti/rokumesh-observability/thanos-parquet-gateway
+DOCKER_SANDBOX_IMAGE_REPO ?= docker-sandbox.artifactory.push.tools.roku.com/cti/rokumesh-observability/thanos-parquet-gateway
 DOCKER_IMAGE_REPO ?= docker-prod.artifactory.push.tools.roku.com/cti/rokumesh-observability/thanos-parquet-gateway
 DOCKER_IMAGE_TAG ?= $(if $(shell git describe --exact-match --tags 2>/dev/null),$(VERSION),$(DOCKER_CI_TAG))
 DOCKER_CI_TAG ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "$${CI_COMMIT_SHORT_SHA:-unknown}")
@@ -76,9 +76,9 @@ docker-build-test-local:
 		--build-arg BRANCH=$(BRANCH) \
 		--build-arg BUILD_USER=$(BUILD_USER) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
-		-t $(DOCKER_TEST_IMAGE_REPO):$(DOCKER_CI_TAG) .
+		-t $(DOCKER_SANDBOX_IMAGE_REPO):$(DOCKER_CI_TAG) .
 	@echo ">> testing docker image"
-	@docker run --rm $(DOCKER_TEST_IMAGE_REPO):$(DOCKER_CI_TAG)
+	@docker run --rm $(DOCKER_SANDBOX_IMAGE_REPO):$(DOCKER_CI_TAG)
 
 # Used for local testing to push to sandbox artifactory
 docker-buildx-push-local:
@@ -91,8 +91,8 @@ docker-buildx-push-local:
 		--build-arg BRANCH=$(BRANCH) \
 		--build-arg BUILD_USER=$(BUILD_USER) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
-		-t $(DOCKER_TEST_IMAGE_REPO):$(DOCKER_CI_TAG) \
-		--cache-from=type=registry,ref=$(DOCKER_TEST_IMAGE_REPO):buildcache \
+		-t $(DOCKER_SANDBOX_IMAGE_REPO):$(DOCKER_CI_TAG) \
+		--cache-from=type=registry,ref=$(DOCKER_SANDBOX_IMAGE_REPO):buildcache \
 		--push .
 
 docker-buildx-build:
