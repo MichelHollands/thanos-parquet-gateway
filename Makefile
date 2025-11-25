@@ -9,9 +9,10 @@ BUILD_DATE ?= $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
 
 # Docker variables
 # DOCKER_IMAGE_REPO ?= quay.io/thanos-io/thanos-parquet-gateway # TODO(gsharpe): Revert before merging to public thanos-parquet-gateway
-DOCKER_IMAGE_REPO ?= artifactory.push.tools.roku.com/cti/rokumesh-observability/thanos-parquet-gateway
-DOCKER_IMAGE_TAG ?= latest
+DOCKER_IMAGE_REPO ?= docker-prod.artifactory.push.tools.roku.com/cti/rokumesh-observability/thanos-parquet-gateway
+DOCKER_IMAGE_TAG ?= $(if $(shell git describe --exact-match --tags 2>/dev/null),$(VERSION),$(DOCKER_CI_TAG))
 DOCKER_CI_TAG ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "$${CI_COMMIT_SHORT_SHA:-unknown}")
+DOCKER_LATEST_TAG = $(if $(shell git describe --exact-match --tags 2>/dev/null),latest,)
 DOCKER_PLATFORM ?= linux/amd64,linux/arm64
 DOCKER_BUILDX_BUILDER ?= multi-arch-builder
 
@@ -81,8 +82,8 @@ docker-build-test-local:
 docker-buildx-build:
 	@echo ">> building docker image"
 	# for some reason the default context doesn't work (https://github.com/docker/buildx/issues/413#issuecomment-1145542637)
-	@docker context create builder
-	@docker buildx create --name $(DOCKER_BUILDX_BUILDER) --use builder || true
+	# @docker context create builder
+	# @docker buildx create --name $(DOCKER_BUILDX_BUILDER) --use builder || true
 	@docker buildx build --platform=$(DOCKER_PLATFORM) \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg REVISION=$(REVISION) \
@@ -90,7 +91,7 @@ docker-buildx-build:
 		--build-arg BUILD_USER=$(BUILD_USER) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
 		-t $(DOCKER_IMAGE_REPO):$(DOCKER_IMAGE_TAG) \
-		-t $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG) \
+		$(if $(DOCKER_LATEST_TAG),-t $(DOCKER_IMAGE_REPO):$(DOCKER_LATEST_TAG),) \
 		--cache-to=type=registry,ref=$(DOCKER_IMAGE_REPO):buildcache,mode=max \
 		--output=type=cacheonly .
 
@@ -105,7 +106,7 @@ docker-buildx-push:
 		--build-arg BUILD_USER=$(BUILD_USER) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
 		-t $(DOCKER_IMAGE_REPO):$(DOCKER_IMAGE_TAG) \
-		-t $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG) \
+		$(if $(DOCKER_LATEST_TAG),-t $(DOCKER_IMAGE_REPO):$(DOCKER_LATEST_TAG),) \
 		--cache-from=type=registry,ref=$(DOCKER_IMAGE_REPO):buildcache \
 		--push .
 
