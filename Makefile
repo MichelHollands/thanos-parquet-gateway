@@ -9,7 +9,7 @@ BUILD_DATE ?= $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
 
 # Docker variables
 # DOCKER_IMAGE_REPO ?= quay.io/thanos-io/thanos-parquet-gateway # TODO(gsharpe): Revert before merging to public thanos-parquet-gateway
-DOCKER_IMAGE_REPO ?= docker-sandbox.artifactory.push.tools.roku.com/cti/rokumesh-observability/thanos-parquet-gateway
+DOCKER_IMAGE_REPO ?= artifactory.push.tools.roku.com/cti/rokumesh-observability/thanos-parquet-gateway
 DOCKER_IMAGE_TAG ?= latest
 DOCKER_CI_TAG ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "$${CI_COMMIT_SHORT_SHA:-unknown}")
 DOCKER_PLATFORM ?= linux/amd64,linux/arm64
