@@ -61,6 +61,8 @@ type conversionOpts struct {
 
 	tempDir string
 	wait    bool
+
+	waitAfterCompletion time.Duration
 }
 
 func (opts *convertOpts) registerFlags(cmd *kingpin.CmdClause) {
@@ -89,6 +91,7 @@ func (opts *conversionOpts) registerFlags(cmd *kingpin.CmdClause) {
 	cmd.Flag("convert.encoding.concurrency", "concurrency for encoding chunks").Default("4").IntVar(&opts.encodingConcurrency)
 	cmd.Flag("convert.write.concurrency", "concurrency for writer").Default("4").IntVar(&opts.writeConcurrency)
 	cmd.Flag("convert.wait", "wait for new data and run continuously").Default("true").BoolVar(&opts.wait)
+	cmd.Flag("convert.wait-after-completion", "time to wait after a successful conversion to allow for metrics to be scraped.").Default("30s").DurationVar(&opts.waitAfterCompletion)
 }
 
 func (opts *bucketOpts) registerConvertParquetFlags(cmd *kingpin.CmdClause) {
@@ -353,6 +356,15 @@ func advanceConversion(
 
 	// Close all open blocks.
 	closeBlocks(log, prevBlocks...)
+
+	log.Info("completed all conversions, waiting to allow for metrics scraping", "wait_duration", opts.waitAfterCompletion)
+	select {
+	case <-time.After(opts.waitAfterCompletion):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	log.Info("wait finished, exiting")
+
 	return nil
 }
 
