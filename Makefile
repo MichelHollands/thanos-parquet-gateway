@@ -100,6 +100,7 @@ docker-buildx-build:
 	# for some reason the default context doesn't work (https://github.com/docker/buildx/issues/413#issuecomment-1145542637)
 	@docker context create builder
 	@docker buildx create --name $(DOCKER_BUILDX_BUILDER) --use builder || true
+	echo $(ARTIFACTORY_PASSWORD) | docker login -u $(ARTIFACTORY_USER) --password-stdin $(DOCKER_IMAGE_REPO)
 	@docker buildx build --platform=$(DOCKER_PLATFORM) \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg REVISION=$(REVISION) \
@@ -115,6 +116,7 @@ docker-buildx-push:
 	@echo ">> pushing docker image"
 	@docker context create builder
 	@docker buildx create --name $(DOCKER_BUILDX_BUILDER) --use builder || true
+	echo $(ARTIFACTORY_PASSWORD) | docker login -u $(ARTIFACTORY_USER) --password-stdin $(DOCKER_IMAGE_REPO)
 	@docker buildx build --platform=$(DOCKER_PLATFORM) \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg REVISION=$(REVISION) \
@@ -128,6 +130,7 @@ docker-buildx-push:
 
 docker-buildx-manifest-push:
 	@echo ">> creating docker manifest"
+	echo $(ARTIFACTORY_PASSWORD) | docker login -u $(ARTIFACTORY_USER) --password-stdin $(DOCKER_IMAGE_REPO)
 	@docker buildx imagetools create -t $(DOCKER_IMAGE_REPO):$(DOCKER_IMAGE_TAG) $(DOCKER_IMAGE_REPO):$(DOCKER_CI_TAG)
 
 # Cross-compilation targets
