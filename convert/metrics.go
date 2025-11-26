@@ -133,7 +133,9 @@ func (ct *ConversionTracker) MarkConversionSuccess() {
 		"status": StatusConversionSuccess.String(),
 	}).Observe(duration)
 
-	activeConversions.With(prometheus.Labels{}).Dec()
+	activeConversions.With(prometheus.Labels{
+		"date": ct.date.String(),
+	}).Dec()
 
 	lastSuccessfulConvertTime.SetToCurrentTime()
 }
@@ -161,7 +163,7 @@ func (ct *ConversionTracker) MarkConversionFailed(errorType string) {
 	activeConversions.With(prometheus.Labels{}).Dec()
 }
 
-func (tracker *ConversionTracker) MarkConversionEnd(err error) {
+func (ct *ConversionTracker) MarkConversionEnd(err error) {
 	if err != nil {
 		errorType := "unknown"
 		if errors.Is(err, context.Canceled) {
@@ -188,11 +190,11 @@ func (tracker *ConversionTracker) MarkConversionEnd(err error) {
 				errorType = "conversion_error"
 			}
 		}
-		tracker.MarkConversionFailed(errorType)
+		ct.MarkConversionFailed(errorType)
 	} else {
-		tracker.MarkConversionSuccess()
+		ct.MarkConversionSuccess()
 	}
-	defer tracker.cleanup()
+	defer ct.cleanup()
 }
 
 var (
