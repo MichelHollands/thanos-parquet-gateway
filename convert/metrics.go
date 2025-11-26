@@ -5,7 +5,9 @@
 package convert
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -157,6 +159,40 @@ func (ct *ConversionTracker) MarkConversionFailed(errorType string) {
 	}).Inc()
 
 	activeConversions.With(prometheus.Labels{}).Dec()
+}
+
+func (tracker *ConversionTracker) MarkConversionEnd(err error) {
+	if err != nil {
+		errorType := "unknown"
+		if errors.Is(err, context.Canceled) {
+			errorType = "context_canceled"
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			errorType = "timeout"
+		} else {
+			// Try to categorize the error based on the message
+			errMsg := err.Error()
+			switch {
+			case strings.Contains(errMsg, "tsdb"):
+				errorType = "tsdb_error"
+			case strings.Contains(errMsg, "index"):
+				errorType = "index_error"
+			case strings.Contains(errMsg, "chunk"):
+				errorType = "chunk_error"
+			case strings.Contains(errMsg, "shard"):
+				errorType = "shard_error"
+			case strings.Contains(errMsg, "meta"):
+				errorType = "metadata_error"
+			case strings.Contains(errMsg, "bucket"):
+				errorType = "storage_error"
+			default:
+				errorType = "conversion_error"
+			}
+		}
+		tracker.MarkConversionFailed(errorType)
+	} else {
+		tracker.MarkConversionSuccess()
+	}
+	defer tracker.cleanup()
 }
 
 var (

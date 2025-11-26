@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -270,37 +269,7 @@ func advanceConversion(
 	for _, step := range plan.Steps {
 		tracker := convert.NewConversionTracker(step.Date, 2*time.Hour)
 		tracker.MarkConversionStart()
-		// Set up deferred cleanup to mark as failed if we exit with an error
-		defer func() {
-			if err != nil {
-				errorType := "unknown"
-				if errors.Is(err, context.Canceled) {
-					errorType = "context_canceled"
-				} else if errors.Is(err, context.DeadlineExceeded) {
-					errorType = "timeout"
-				} else {
-					// Try to categorize the error based on the message
-					errMsg := err.Error()
-					switch {
-					case strings.Contains(errMsg, "tsdb"):
-						errorType = "tsdb_error"
-					case strings.Contains(errMsg, "index"):
-						errorType = "index_error"
-					case strings.Contains(errMsg, "chunk"):
-						errorType = "chunk_error"
-					case strings.Contains(errMsg, "shard"):
-						errorType = "shard_error"
-					case strings.Contains(errMsg, "meta"):
-						errorType = "metadata_error"
-					case strings.Contains(errMsg, "bucket"):
-						errorType = "storage_error"
-					default:
-						errorType = "conversion_error"
-					}
-				}
-				tracker.MarkConversionFailed(errorType)
-			}
-		}()
+		defer tracker.MarkConversionEnd(err)
 
 		// Close blocks that were open in the previous step but are no longer needed.
 		prevBlocks = closeUnused(log, step.Sources, prevBlocks)
