@@ -267,7 +267,7 @@ func advanceConversion(
 	)
 	// Process each step (day) one by one, keeping blocks shared between steps on disk.
 	for _, step := range plan.Steps {
-		tracker := convert.NewConversionTracker(step.Date, 2*time.Hour)
+		tracker := convert.NewConversionTracker(step.Date, 1*time.Minute)
 		tracker.MarkConversionStart()
 		defer tracker.MarkConversionEnd(err)
 
