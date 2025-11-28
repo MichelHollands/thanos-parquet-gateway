@@ -92,7 +92,28 @@ func (ct *ConversionTracker) cleanup() {
 				"date":   dateStr,
 				"status": status.String(),
 			})
+			conversionEndTime.Delete(prometheus.Labels{
+				"date":   dateStr,
+				"status": status.String(),
+			})
+			conversionDuration.Delete(prometheus.Labels{
+				"date":   dateStr,
+				"status": status.String(),
+			})
 		}
+		for _, error_type := range []string{"context_canceled", "timeout", "tsdb_error", "index_error", "chunk_error", "shard_error", "metadata_error", "storage_error", "conversion_error", "unknown"} {
+			conversionErrors.Delete(prometheus.Labels{
+				"date":       dateStr,
+				"error_type": error_type,
+			})
+		}
+		activeConversions.Delete(prometheus.Labels{
+			"date": dateStr,
+		})
+		conversionStartTime.Delete(prometheus.Labels{
+			"date": dateStr,
+		})
+
 	})
 }
 
@@ -174,6 +195,10 @@ func (ct *ConversionTracker) MarkConversionEnd(err error) {
 			// Try to categorize the error based on the message
 			errMsg := err.Error()
 			switch {
+			case strings.Contains(errMsg, "context canceled"):
+				errorType = "context_canceled"
+			case strings.Contains(errMsg, "deadline exceeded"):
+				errorType = "timeout"
 			case strings.Contains(errMsg, "tsdb"):
 				errorType = "tsdb_error"
 			case strings.Contains(errMsg, "index"):
@@ -186,6 +211,8 @@ func (ct *ConversionTracker) MarkConversionEnd(err error) {
 				errorType = "metadata_error"
 			case strings.Contains(errMsg, "bucket"):
 				errorType = "storage_error"
+			case strings.Contains(errMsg, "unknown"):
+				errorType = "unknown"
 			default:
 				errorType = "conversion_error"
 			}
