@@ -263,76 +263,86 @@ func advanceConversion(
 	log.Info("Starting plan conversions")
 	var (
 		stepBlocks, prevBlocks []convert.Convertible
-		err                    error
 	)
 	// Process each step (day) one by one, keeping blocks shared between steps on disk.
 	for _, step := range plan.Steps {
-		tracker := convert.NewConversionTracker(step.Date, 1*time.Minute)
-		tracker.MarkConversionStart()
-		defer tracker.MarkConversionEnd(err)
+		err := func() (err error) {
+			tracker := convert.NewConversionTracker(step.Date, 1*time.Minute)
+			tracker.MarkConversionStart()
+			defer tracker.MarkConversionEnd(err)
+			defer func() {
+				log.Info("conversion for day finished, waiting to allow for metrics scraping",
+					"date", step.Date.String(),
+					"wait_duration", opts.waitAfterCompletion,
+				)
+				select {
+				case <-time.After(opts.waitAfterCompletion):
+				case <-ctx.Done():
+					err = ctx.Err()
+					return
+				}
+				log.Info("wait finished for day", "date", step.Date.String())
+			}()
 
-		// Close blocks that were open in the previous step but are no longer needed.
-		prevBlocks = closeUnused(log, step.Sources, prevBlocks)
+			// Close blocks that were open in the previous step but are no longer needed.
+			prevBlocks = closeUnused(log, step.Sources, prevBlocks)
 
-		ulids := ulidsFromMetas(step.Sources)
-		log.Info("Converting date", slog.String("date", step.Date.String()), slog.Any("ulids", ulids))
+			ulids := ulidsFromMetas(step.Sources)
+			log.Info("Converting date", slog.String("date", step.Date.String()), slog.Any("ulids", ulids))
 
-		toDownload := blocksToDownload(step.Sources, prevBlocks)
-		log.Info("Blocks from previous step", slog.Any("ulids", ulidsFromConvertible(prevBlocks)))
-		log.Info("Blocks to download", slog.Any("ulids", ulidsFromMetas(toDownload)))
-		tracker.MarkDownloadingBlocks()
-		stepBlocks, err = downloadedBlocks(ctx, log, tsdbBkt, toDownload, blkDir, opts)
+			toDownload := blocksToDownload(step.Sources, prevBlocks)
+			log.Info("Blocks from previous step", slog.Any("ulids", ulidsFromConvertible(prevBlocks)))
+			log.Info("Blocks to download", slog.Any("ulids", ulidsFromMetas(toDownload)))
+			tracker.MarkDownloadingBlocks()
+			stepBlocks, err = downloadedBlocks(ctx, log, tsdbBkt, toDownload, blkDir, opts)
+			if err != nil {
+				// NOTE: we might have managed to open a few blocks, make sure to close them too.
+				closeBlocks(log, prevBlocks...)
+				closeBlocks(log, stepBlocks...)
+				return fmt.Errorf("unable to download tsdb blocks: %w", err)
+			}
+			log.Info("Blocks downloaded", slog.Int("count", len(stepBlocks)))
+			// So far stepBlocks is only blocks we needed to download, add blocks already downloaded in previous step.
+			stepBlocks = append(stepBlocks, prevBlocks...)
+
+			for _, blk := range stepBlocks {
+				meta := blk.Meta()
+				log.Info("TSDB block details",
+					slog.String("ulid", meta.ULID.String()),
+					slog.String("minTime", time.UnixMilli(meta.MinTime).UTC().Format(time.RFC3339)),
+					slog.String("maxTime", time.UnixMilli(meta.MaxTime).UTC().Format(time.RFC3339)),
+					slog.Uint64("series", meta.Stats.NumSeries),
+					slog.Uint64("chunks", meta.Stats.NumChunks),
+					slog.Uint64("samples", meta.Stats.NumSamples),
+				)
+			}
+
+			log.Info("Starting conversion", slog.String("date", step.Date.String()))
+			convOpts := []convert.ConvertOption{
+				convert.SortBy(opts.sortLabels...),
+				convert.RowGroupSize(opts.rowGroupSize),
+				convert.RowGroupCount(opts.rowGroupCount),
+				convert.EncodingConcurrency(opts.encodingConcurrency),
+				convert.WriteConcurrency(opts.writeConcurrency),
+				convert.ChunkBufferPool(parquet.NewFileBufferPool(bufferDir, "chunkbuf-*")),
+			}
+			if _, err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, log, tracker, convOpts...); err != nil {
+				closeBlocks(log, stepBlocks...)
+				return fmt.Errorf("unable to convert blocks for date %q: %s", step.Date, err)
+			}
+			log.Info("Conversion completed", slog.String("date", step.Date.String()))
+
+			prevBlocks = stepBlocks
+			return nil
+		}()
 		if err != nil {
-			// NOTE: we might have managed to open a few blocks, make sure to close them too.
-			closeBlocks(log, prevBlocks...)
-			closeBlocks(log, stepBlocks...)
-			return fmt.Errorf("unable to download tsdb blocks: %w", err)
+			return err
 		}
-		log.Info("Blocks downloaded", slog.Int("count", len(stepBlocks)))
-		// So far stepBlocks is only blocks we needed to download, add blocks already downloaded in previous step.
-		stepBlocks = append(stepBlocks, prevBlocks...)
-
-		for _, blk := range stepBlocks {
-			meta := blk.Meta()
-			log.Info("TSDB block details",
-				slog.String("ulid", meta.ULID.String()),
-				slog.String("minTime", time.UnixMilli(meta.MinTime).UTC().Format(time.RFC3339)),
-				slog.String("maxTime", time.UnixMilli(meta.MaxTime).UTC().Format(time.RFC3339)),
-				slog.Uint64("series", meta.Stats.NumSeries),
-				slog.Uint64("chunks", meta.Stats.NumChunks),
-				slog.Uint64("samples", meta.Stats.NumSamples),
-			)
-		}
-
-		log.Info("Starting conversion", slog.String("date", step.Date.String()))
-		convOpts := []convert.ConvertOption{
-			convert.SortBy(opts.sortLabels...),
-			convert.RowGroupSize(opts.rowGroupSize),
-			convert.RowGroupCount(opts.rowGroupCount),
-			convert.EncodingConcurrency(opts.encodingConcurrency),
-			convert.WriteConcurrency(opts.writeConcurrency),
-			convert.ChunkBufferPool(parquet.NewFileBufferPool(bufferDir, "chunkbuf-*")),
-		}
-		if _, err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, log, tracker, convOpts...); err != nil {
-			closeBlocks(log, stepBlocks...)
-			return fmt.Errorf("unable to convert blocks for date %q: %s", step.Date, err)
-		}
-		log.Info("Conversion completed", slog.String("date", step.Date.String()))
-
-		prevBlocks = stepBlocks
 	}
 	log.Info("Plan completed")
 
 	// Close all open blocks.
 	closeBlocks(log, prevBlocks...)
-
-	log.Info("completed all conversions, waiting to allow for metrics scraping", "wait_duration", opts.waitAfterCompletion)
-	select {
-	case <-time.After(opts.waitAfterCompletion):
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	log.Info("wait finished, exiting")
 
 	return nil
 }
