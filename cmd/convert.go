@@ -59,6 +59,7 @@ type conversionOpts struct {
 	writeConcurrency         int
 
 	tempDir string
+	wait    bool
 }
 
 func (opts *convertOpts) registerFlags(cmd *kingpin.CmdClause) {
@@ -86,6 +87,7 @@ func (opts *conversionOpts) registerFlags(cmd *kingpin.CmdClause) {
 	cmd.Flag("convert.download.block-concurrency", "concurrency for downloading & opening multiple blocks in parallel").Default("1").IntVar(&opts.blockDownloadConcurrency)
 	cmd.Flag("convert.encoding.concurrency", "concurrency for encoding chunks").Default("4").IntVar(&opts.encodingConcurrency)
 	cmd.Flag("convert.write.concurrency", "concurrency for writer").Default("4").IntVar(&opts.writeConcurrency)
+	cmd.Flag("convert.wait", "wait for new data and run continuously").Default("true").BoolVar(&opts.wait)
 }
 
 func (opts *bucketOpts) registerConvertParquetFlags(cmd *kingpin.CmdClause) {
@@ -243,6 +245,10 @@ func advanceConversion(
 
 	plan := convert.NewPlanner(time.Now().Add(-opts.gracePeriod), opts.maxDays).Plan(tsdbMetas, parquetMetas)
 	if len(plan.Steps) == 0 {
+		if !opts.wait {
+			log.Info("nothing to do and --convert.wait is false, exiting.")
+			os.Exit(0)
+		}
 		log.Info("Nothing to do")
 		return nil
 	}
