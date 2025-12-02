@@ -72,9 +72,8 @@ func TestConverter(t *testing.T) {
 		LabelPageBufferSize(units.KiB), // results in 2 pages
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	tracker := NewConversionTracker(d, time.Hour)
 
-	if _, err := ConvertTSDBBlock(t.Context(), "", bkt, d, []Convertible{&HeadBlock{Head: h}}, logger, tracker, opts...); err != nil {
+	if _, err := ConvertTSDBBlock(t.Context(), "", bkt, d, []Convertible{&HeadBlock{Head: h}}, logger, opts...); err != nil {
 		t.Fatalf("unable to convert tsdb block: %s", err)
 	}
 

@@ -1359,8 +1359,7 @@ func storageToDBWithBkt(tb testing.TB, st *teststorage.TestStorage, bkt objstore
 	day := util.NewDate(ts.Year(), ts.Month(), ts.Day())
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	tracker := convert.NewConversionTracker(day, 0)
-	if _, err := convert.ConvertTSDBBlock(ctx, "", bkt, day, []convert.Convertible{&convert.HeadBlock{Head: h}}, logger, tracker); err != nil {
+	if _, err := convert.ConvertTSDBBlock(ctx, "", bkt, day, []convert.Convertible{&convert.HeadBlock{Head: h}}, logger); err != nil {
 		tb.Fatal(err)
 	}
 

@@ -221,8 +221,7 @@ func createBlockForDay(ctx context.Context, t *testing.T, bkt objstore.Bucket, d
 
 	h := st.Head()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	tracker := convert.NewConversionTracker(d, 0)
-	if _, err := convert.ConvertTSDBBlock(ctx, "", bkt, d, []convert.Convertible{&convert.HeadBlock{Head: h}}, logger, tracker); err != nil {
+	if _, err := convert.ConvertTSDBBlock(ctx, "", bkt, d, []convert.Convertible{&convert.HeadBlock{Head: h}}, logger); err != nil {
 		return fmt.Errorf("unable to convert blocks: %s", err)
 	}
 	return nil
