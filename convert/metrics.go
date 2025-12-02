@@ -101,10 +101,10 @@ func (ct *ConversionTracker) cleanup() {
 				"status": status.String(),
 			})
 		}
-		for _, error_type := range []string{"context_canceled", "timeout", "tsdb_error", "index_error", "chunk_error", "shard_error", "metadata_error", "storage_error", "conversion_error", "unknown"} {
+		for _, errorType := range []string{"context_canceled", "timeout", "tsdb_error", "index_error", "chunk_error", "shard_error", "metadata_error", "storage_error", "conversion_error", "unknown"} {
 			conversionErrors.Delete(prometheus.Labels{
 				"date":       dateStr,
-				"error_type": error_type,
+				"error_type": errorType,
 			})
 		}
 		activeConversions.Delete(prometheus.Labels{
