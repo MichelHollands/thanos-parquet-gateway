@@ -9,9 +9,12 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,9 +23,12 @@ import (
 	"github.com/parquet-go/parquet-go"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/tsdb"
+	"github.com/thanos-io/objstore/providers/filesystem"
 	"github.com/thanos-io/thanos/pkg/block/metadata"
 	"github.com/thanos-io/thanos/pkg/compact/downsample"
 
+	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
+	"github.com/thanos-io/thanos-parquet-gateway/locate"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
 )
 
@@ -146,7 +152,7 @@ func createDownsampledBlock(t *testing.T, seriesCount, samplesPerSeries int) (*t
 	return downsampledBlock, cleanup
 }
 
-func TestNewDownsampledIndexRowReader(t *testing.T) {
+func TestReadingDownsampledWithShardedIndexRowReader(t *testing.T) {
 	ctx := t.Context()
 	seriesCount := 2
 	samplesPerSeries := 1000
@@ -347,258 +353,6 @@ func BinarySamplesToString(bs []byte, aggrType downsample.AggrType) ([]sample, e
 	return parts, nil
 }
 
-/*
-func TestDownsampledIndexRowReaderClose(t *testing.T) {
-	ctx := context.Background()
-
-	// Create a downsampled block with enough data to force block creation
-	downsampledBlock, cleanup := createDownsampledBlock(t, 10, 1000)
-	// Don't defer cleanup here - we'll call it manually after closing the reader
-
-	mint := downsampledBlock.MinTime()
-	maxt := downsampledBlock.MaxTime()
-
-	opts := indexReaderOpts{
-		sortLabels:  []string{labels.MetricName},
-		concurrency: 2,
-	}
-
-	reader, err := newIndexRowReader(
-		ctx,
-		slog.New(slog.NewTextHandler(t.Output(), nil)),
-		mint,
-		maxt,
-		[]Convertible{downsampledBlock},
-		opts,
-	)
-	if err != nil {
-		cleanup()
-		t.Fatalf("failed to create reader: %v", err)
-	}
-
-	// Test that Close() works without error
-	if err := reader.Close(); err != nil {
-		cleanup()
-		t.Fatalf("failed to close reader: %v", err)
-	}
-
-	// Now clean up the block and DB
-	cleanup()
-}
-
-func TestDownsampledIndexRowReaderWithTimeRange(t *testing.T) {
-	ctx := context.Background()
-
-	// Create a downsampled block with multiple series
-	downsampledBlock, cleanup := createDownsampledBlock(t, 5, 1000)
-	defer cleanup()
-
-	// Use the full block time range to ensure we get data
-	mint := downsampledBlock.MinTime()
-	maxt := downsampledBlock.MaxTime()
-
-	opts := indexReaderOpts{
-		sortLabels:  []string{labels.MetricName},
-		concurrency: 4,
-	}
-
-	reader, err := newIndexRowReader(
-		ctx,
-		slog.New(slog.NewTextHandler(t.Output(), nil)),
-		mint,
-		maxt,
-		[]Convertible{downsampledBlock},
-		opts,
-	)
-	if err != nil {
-		t.Fatalf("failed to create reader: %v", err)
-	}
-	defer reader.Close()
-
-	// Read all rows
-	buf := make([]parquet.Row, 10)
-	totalRows := 0
-
-	for {
-		n, err := reader.ReadRows(buf)
-		totalRows += n
-
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			t.Fatalf("error reading rows: %v", err)
-		}
-	}
-
-	t.Logf("Read %d rows within time range [%d, %d]", totalRows, mint, maxt)
-
-	if totalRows == 0 {
-		t.Fatal("expected to read at least one row")
-	}
-
-	// We should read all 5 series
-	if totalRows != 5 {
-		t.Errorf("expected 5 rows, got %d", totalRows)
-	}
-}
-
-func TestDownsampledIndexRowReaderWithSorting(t *testing.T) {
-	ctx := context.Background()
-	tempDir := t.TempDir()
-
-	// Create a raw TSDB database with data
-	dbDir := filepath.Join(tempDir, "raw-db")
-	db, err := tsdb.Open(dbDir, nil, nil, tsdb.DefaultOptions(), nil)
-	if err != nil {
-		t.Fatalf("failed to open TSDB: %v", err)
-	}
-
-	app := db.Appender(ctx)
-
-	// Add metrics in non-sorted order
-	metricNames := []string{"zebra", "apple", "mango", "banana"}
-	baseTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
-	samplesPerSeries := 1000
-
-	for _, name := range metricNames {
-		lbls := labels.FromStrings("__name__", name, "env", "test")
-
-		for j := range samplesPerSeries {
-			timestamp := baseTime + int64(j*60*1000) // 1 minute intervals
-			if _, err := app.Append(0, lbls, timestamp, float64(j)); err != nil {
-				t.Fatalf("failed to append: %v", err)
-			}
-		}
-	}
-
-	if err := app.Commit(); err != nil {
-		t.Fatalf("failed to commit: %v", err)
-	}
-
-	// Compact to create blocks
-	if err := db.Compact(ctx); err != nil {
-		t.Fatalf("failed to compact: %v", err)
-	}
-
-	// Get the created blocks
-	blocks := db.Blocks()
-	if len(blocks) == 0 {
-		if err := db.Close(); err != nil {
-			t.Fatalf("failed to close db: %v", err)
-		}
-
-		db, err = tsdb.Open(dbDir, nil, nil, tsdb.DefaultOptions(), nil)
-		if err != nil {
-			t.Fatalf("failed to reopen TSDB: %v", err)
-		}
-
-		blocks = db.Blocks()
-		if len(blocks) == 0 {
-			t.Fatal("no blocks created after compaction and reopen")
-		}
-	}
-
-	rawBlock := blocks[0]
-
-	// Create metadata for the block
-	rawMeta := &metadata.Meta{
-		BlockMeta: rawBlock.Meta(),
-		Thanos: metadata.Thanos{
-			Downsample: metadata.ThanosDownsample{
-				Resolution: downsample.ResLevel0,
-			},
-		},
-	}
-
-	// Create downsampled block
-	downsampledDir := filepath.Join(tempDir, "downsampled")
-	if err := os.MkdirAll(downsampledDir, 0755); err != nil {
-		t.Fatalf("failed to create downsampled directory: %v", err)
-	}
-
-	logger := log.NewNopLogger()
-	downsampledID, err := downsample.Downsample(
-		ctx,
-		logger,
-		rawMeta,
-		rawBlock,
-		downsampledDir,
-		downsample.ResLevel1,
-	)
-	if err != nil {
-		t.Fatalf("failed to downsample block: %v", err)
-	}
-
-	// Open the downsampled block
-	downsampledBlockPath := filepath.Join(downsampledDir, downsampledID.String())
-	downsampledBlock, err := tsdb.OpenBlock(nil, downsampledBlockPath, downsample.NewPool(), nil)
-	if err != nil {
-		t.Fatalf("failed to open downsampled block: %v", err)
-	}
-	defer downsampledBlock.Close()
-	defer db.Close()
-
-	mint := downsampledBlock.MinTime()
-	maxt := downsampledBlock.MaxTime()
-
-	// Test with sorting by __name__
-	opts := indexReaderOpts{
-		sortLabels:  []string{labels.MetricName},
-		concurrency: 2,
-	}
-
-	reader, err := newIndexRowReader(
-		ctx,
-		slog.New(slog.NewTextHandler(t.Output(), nil)),
-		mint,
-		maxt,
-		[]Convertible{downsampledBlock},
-		opts,
-	)
-	if err != nil {
-		t.Fatalf("failed to create reader: %v", err)
-	}
-	defer reader.Close()
-
-	// Read rows and verify they come out sorted
-	buf := make([]parquet.Row, 1)
-	previousName := ""
-
-	for {
-		n, err := reader.ReadRows(buf)
-
-		if n > 0 {
-			row := buf[0]
-
-			// Extract the metric name from the row
-			for _, val := range row {
-				colName := reader.schema.Columns()[val.Column()][0]
-				if colName == schema.LabelNameToColumn(labels.MetricName) {
-					currentName := val.String()
-
-					if previousName != "" && currentName < previousName {
-						t.Errorf("rows not sorted: %q came after %q", currentName, previousName)
-					}
-
-					previousName = currentName
-					t.Logf("Read metric: %s", currentName)
-					break
-				}
-			}
-		}
-
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			t.Fatalf("error reading rows: %v", err)
-		}
-	}
-
-	t.Logf("Successfully verified sorting by metric name")
-}
-
 func TestConversionOfDownsampled(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
 
@@ -610,7 +364,7 @@ func TestConversionOfDownsampled(t *testing.T) {
 
 	downsampledBlock, cleanup := createDownsampledBlock(t, 10, 1000)
 	defer cleanup()
-	startTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	startTime := util.NewDate(2024, 1, 1)
 
 	opts := []ConvertOption{
 		SortBy(labels.MetricName),
@@ -619,7 +373,7 @@ func TestConversionOfDownsampled(t *testing.T) {
 		LabelPageBufferSize(units.KiB), // results in 2 pages
 		Downsampled(true),
 	}
-	if err := ConvertTSDBBlock(t.Context(), logger, "", bkt, startTime, []Convertible{downsampledBlock}, opts...); err != nil {
+	if _, err := ConvertTSDBBlock(t.Context(), "", bkt, startTime, []Convertible{downsampledBlock}, logger, opts...); err != nil {
 		t.Fatalf("unable to convert tsdb block: %s", err)
 	}
 
@@ -699,4 +453,3 @@ func TestConversionOfDownsampled(t *testing.T) {
 		t.Fatalf("too few rows: %d", totalRows)
 	}
 }
-*/
