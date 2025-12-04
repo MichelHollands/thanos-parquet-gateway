@@ -67,12 +67,12 @@ func DayFromBlockName(blk string) (time.Time, error) {
 	return time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC), nil
 }
 
-func BlockNameForDay(d util.Date, externalLabelValue string) (string, error) {
+func BlockNameForDay(d util.Date, externalLabelValue string) string {
 	year, month, day := d.ToTime().Date()
 	if externalLabelValue == "" {
-		return fmt.Sprintf(dateFormat, year, int(month), day), nil
+		return fmt.Sprintf(dateFormat, year, int(month), day)
 	}
-	return fmt.Sprintf(dateFormat, year, int(month), day) + "/" + externalLabelValue, nil
+	return fmt.Sprintf(dateFormat, year, int(month), day) + "/" + externalLabelValue
 }
 
 func LabelsPfileNameForShard(name string, shard int) string {

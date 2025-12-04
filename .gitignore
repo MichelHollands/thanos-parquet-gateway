@@ -6,3 +6,4 @@ parquet-gateway
 .go
 .workspace
 .vscode
+.DS_Store

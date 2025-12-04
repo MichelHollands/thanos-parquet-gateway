@@ -13,7 +13,7 @@ import (
 
 func TestBlockNameForDay(t *testing.T) {
 	t.Run("", func(t *testing.T) {
-		b, _ := BlockNameForDay(util.NewDate(1970, time.January, 1), "")
+		b := BlockNameForDay(util.NewDate(1970, time.January, 1), "")
 		want := "1970/01/01"
 		got := b
 		if want != got {
@@ -21,7 +21,7 @@ func TestBlockNameForDay(t *testing.T) {
 		}
 	})
 	t.Run("", func(t *testing.T) {
-		b, _ := BlockNameForDay(util.NewDate(2024, time.November, 23), "")
+		b := BlockNameForDay(util.NewDate(2024, time.November, 23), "")
 		want := "2024/11/23"
 		got := b
 		if want != got {
