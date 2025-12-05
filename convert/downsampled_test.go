@@ -354,7 +354,7 @@ func BinarySamplesToString(bs []byte, aggrType downsample.AggrType) ([]sample, e
 }
 
 func TestConversionOfDownsampled(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	bkt, err := filesystem.NewBucket(t.TempDir())
 	if err != nil {
@@ -418,7 +418,7 @@ func TestConversionOfDownsampled(t *testing.T) {
 			if err == io.EOF && n == 0 {
 				continue
 			}
-			for j := 0; j < n; j++ {
+			for j := range n {
 				row := rows[j]
 				row.Range(func(columnIndex int, columnValues []parquet.Value) bool {
 					colName := cf.Schema().Columns()[columnIndex][0]
