@@ -1,0 +1,29 @@
+{
+	"ulid": "01KBJHZ9FSD15XBA2CMC53ZGS0",
+	"minTime": 1764180015009,
+	"maxTime": 1764187215001,
+	"stats": {
+		"numSamples": 135000,
+		"numSeries": 15000,
+		"numChunks": 15000
+	},
+	"compaction": {
+		"level": 1,
+		"sources": [
+			"01KBJFENP1NE5TR09J5610ZCPH"
+		]
+	},
+	"version": 1,
+	"thanos": {
+		"labels": null,
+		"downsample": {
+			"resolution": 300000
+		},
+		"source": "compactor",
+		"segment_files": [
+			"000001"
+		],
+		"index_stats": {},
+		"upload_time": "0001-01-01T00:00:00Z"
+	}
+}

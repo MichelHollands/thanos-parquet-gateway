@@ -453,3 +453,125 @@ func TestConversionOfDownsampled(t *testing.T) {
 		t.Fatalf("too few rows: %d", totalRows)
 	}
 }
+
+func TestConversionOfLocalDownsampledBlock(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+
+	bkt, err := filesystem.NewBucket(t.TempDir())
+	if err != nil {
+		t.Fatalf("unable to create bucket: %s", err)
+	}
+	t.Cleanup(func() { _ = bkt.Close() })
+
+	startTime := util.NewDate(2025, 11, 26)
+	blockID := "01KBJHZ9FSD15XBA2CMC53ZGS0"
+	blockDir := filepath.Join("testdata", blockID)
+
+	downsampledBlock, err := tsdb.OpenBlock(nil, blockDir, downsample.NewPool(), nil)
+	if err != nil {
+		t.Fatalf("failed to open downsampled block: %v", err)
+	}
+
+	downsampledMeta, err := metadata.ReadFromDir(blockDir)
+	if err != nil {
+		t.Fatalf("failed to read downsampled metadata: %v", err)
+	}
+	if downsampledMeta.Thanos.Downsample.Resolution != downsample.ResLevel1 {
+		t.Fatalf("expected downsampled resolution %d, got %d",
+			downsample.ResLevel1, downsampledMeta.Thanos.Downsample.Resolution)
+	}
+	t.Logf("Successfully created downsampled block with resolution: %d", downsampledMeta.Thanos.Downsample.Resolution)
+
+	defer func() {
+		if err := downsampledBlock.Close(); err != nil {
+			t.Logf("error closing downsampled block: %v", err)
+		}
+	}()
+
+	opts := []ConvertOption{
+		SortBy(labels.MetricName),
+		RowGroupSize(250),
+		RowGroupCount(2),
+		LabelPageBufferSize(units.KiB), // results in 2 pages
+		Downsampled(true),
+	}
+	if _, err := ConvertTSDBBlock(t.Context(), "", bkt, startTime, []Convertible{downsampledBlock}, logger, opts...); err != nil {
+		t.Fatalf("unable to convert tsdb block: %s", err)
+	}
+
+	// Check contents of bucket
+	discoverer := locate.NewDiscoverer(bkt)
+	if err := discoverer.Discover(t.Context()); err != nil {
+		t.Fatalf("unable to convert parquet block: %s", err)
+	}
+	metas := discoverer.Metas()
+
+	if n := len(metas); n != 1 {
+		t.Fatalf("unexpected number of metas: %d", n)
+	}
+	meta := metas[slices.Collect(maps.Keys(metas))[0]]
+
+	if n := meta.Shards; n != 30 {
+		t.Fatalf("unexpected number of shards: %d", n)
+	}
+
+	totalRows := int64(0)
+	for i := range int(meta.Shards) {
+		lf, err := loadParquetFile(t.Context(), bkt, schema.DownsampledLabelsPfileNameForShard(meta.Name, i))
+		if err != nil {
+			t.Fatalf("unable to load label parquet file for shard %d: %s", i, err)
+		}
+		cf, err := loadParquetFile(t.Context(), bkt, schema.DownsampledChunksPfileNameForShard(meta.Name, i))
+		if err != nil {
+			t.Fatalf("unable to load chunk parquet file for shard %d: %s", i, err)
+		}
+		if cf.NumRows() != lf.NumRows() {
+			t.Fatalf("labels and chunk file have different numbers of rows for shard %d", i)
+		}
+		totalRows += lf.NumRows()
+
+		for _, rg := range cf.RowGroups() {
+			r := rg.Rows()
+			rows := make([]parquet.Row, 10)
+			n, err := r.ReadRows(rows)
+			if err != nil && err != io.EOF {
+				t.Fatalf("unable to read rows from chunk file for shard %d: %s", i, err)
+			}
+			if err == io.EOF && n == 0 {
+				continue
+			}
+			for j := range n {
+				row := rows[j]
+				row.Range(func(columnIndex int, columnValues []parquet.Value) bool {
+					colName := cf.Schema().Columns()[columnIndex][0]
+					var count int
+					var skip bool
+					switch colName {
+					case schema.CountColumn:
+						count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrCount))
+					case schema.CounterColumn:
+						count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrCounter))
+					case schema.MaxColumn:
+						count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrMax))
+					case schema.MinColumn:
+						count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrMin))
+					case schema.SumColumn:
+						count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrSum))
+					case schema.LabelHashColumn, schema.LabelIndexColumn, schema.LabelColumnPrefix:
+						skip = true
+					default:
+						t.Fatalf("unexpected column %s", colName)
+					}
+
+					if !skip && count == 0 {
+						t.Fatalf("no samples found in column %s", colName)
+					}
+					return true
+				})
+			}
+		}
+	}
+	if totalRows != int64(450000) {
+		t.Fatalf("invalid nr of rows: %d", totalRows)
+	}
+}
