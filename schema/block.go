@@ -82,6 +82,13 @@ func ChunksPfileNameForShard(name string, shard int) string {
 	return fmt.Sprintf("%s/%d.%s", name, shard, "chunks.parquet")
 }
 
+func DownsampledLabelsPfileNameForShard(name string, shard int) string {
+	return fmt.Sprintf("%s/%d.%s", name, shard, "downsampled-labels.parquet")
+}
+func DownsampledChunksPfileNameForShard(name string, shard int) string {
+	return fmt.Sprintf("%s/%d.%s", name, shard, "downsampled-chunks.parquet")
+}
+
 func MetaFileNameForBlock(name string) string {
 	return fmt.Sprintf("%s/%s", name, MetaFile)
 }

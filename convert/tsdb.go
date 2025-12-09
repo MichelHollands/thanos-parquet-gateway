@@ -52,6 +52,9 @@ type indexRowReader struct {
 	counterColumn int
 
 	downsampled bool
+
+	labelFileNamer func(name string, shard int) string
+	chunkFileNamer func(name string, shard int) string
 }
 
 var _ parquet.RowReader = &indexRowReader{}

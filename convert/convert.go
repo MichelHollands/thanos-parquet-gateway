@@ -398,14 +398,20 @@ func shardedIndexRowReader(
 		var s *parquet.Schema
 		var chunksProjection schema.Projection
 		var labelsProjection schema.Projection
+		var labelFileNamer func(name string, shard int) string
+		var chunkFileNamer func(name string, shard int) string
 		if opts.downsampled {
 			s = schema.BuildDownsampledSchemaFromLabels(slices.Compact(lbls))
 			chunksProjection = schema.DownsampledChunkProjection
 			labelsProjection = schema.DownsampledLabelsProjection
+			labelFileNamer = schema.DownsampledLabelsPfileNameForShard
+			chunkFileNamer = schema.DownsampledChunksPfileNameForShard
 		} else {
 			s = schema.BuildSchemaFromLabels(slices.Compact(lbls))
 			chunksProjection = schema.ChunkProjection
 			labelsProjection = schema.LabelsProjection
+			labelFileNamer = schema.LabelsPfileNameForShard
+			chunkFileNamer = schema.ChunksPfileNameForShard
 		}
 
 		shardIndexRowReader[shardIdx] = &indexRowReader{
@@ -433,6 +439,9 @@ func shardedIndexRowReader(
 			counterColumn: columnIDForKnownColumn(s, schema.CounterColumn),
 
 			downsampled: opts.downsampled,
+
+			labelFileNamer: labelFileNamer,
+			chunkFileNamer: chunkFileNamer,
 		}
 	}
 	ok = true
@@ -658,7 +667,7 @@ func (c *converter) convert(ctx context.Context) error {
 // Since we have to compute the schema from the whole TSDB Block it is highly likely that the
 // labels parquet file we wrote just now contains many empty columns - we project them away again
 func (c *converter) optimizeShard(ctx context.Context) (rerr error) {
-	rc, err := c.bkt.Get(ctx, schema.LabelsPfileNameForShard(c.name, c.shard))
+	rc, err := c.bkt.Get(ctx, c.rr.labelFileNamer(c.name, c.shard))
 	if err != nil {
 		return fmt.Errorf("unable to fetch labels parquet file: %w", err)
 	}
@@ -725,7 +734,7 @@ func (c *converter) optimizeShard(ctx context.Context) (rerr error) {
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("unable to close writer: %w", err)
 	}
-	if err := c.bkt.Upload(ctx, schema.LabelsPfileNameForShard(c.name, c.shard), buf); err != nil {
+	if err := c.bkt.Upload(ctx, c.rr.labelFileNamer(c.name, c.shard), buf); err != nil {
 		return fmt.Errorf("unable to override optimized labels parquet file: %w", err)
 	}
 
@@ -736,16 +745,17 @@ func (c *converter) convertShard(ctx context.Context) (_ bool, rerr error) {
 	s := c.rr.Schema()
 
 	w, err := newSplitFileWriter(ctx, c.bkt, s, map[string]writerConfig{
-		schema.LabelsPfileNameForShard(c.name, c.shard): {
+		c.rr.labelFileNamer(c.name, c.shard): {
 			s:    schema.WithCompression(c.rr.labelsProjection(s)),
 			opts: c.labelWriterOptions(),
 		},
-		schema.ChunksPfileNameForShard(c.name, c.shard): {
+		c.rr.chunkFileNamer(c.name, c.shard): {
 			s:    schema.WithCompression(c.rr.chunksProjection(s)),
 			opts: c.chunkWriterOptions(),
 		},
 	},
 	)
+
 	if err != nil {
 		return false, fmt.Errorf("unable to build multifile writer: %w", err)
 	}

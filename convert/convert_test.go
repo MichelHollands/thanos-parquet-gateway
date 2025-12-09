@@ -120,6 +120,9 @@ func TestConverter(t *testing.T) {
 			t.Fatalf("unable to check that __name__ column values are increasing: %s", err)
 		}
 	}
+	if totalRows == 0 {
+		t.Fatalf("no rows written")
+	}
 	if totalRows != int64(st.DB.Head().NumSeries()) {
 		t.Fatalf("too few rows: %d", totalRows)
 	}

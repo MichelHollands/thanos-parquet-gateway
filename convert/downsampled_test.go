@@ -395,11 +395,11 @@ func TestConversionOfDownsampled(t *testing.T) {
 
 	totalRows := int64(0)
 	for i := range int(meta.Shards) {
-		lf, err := loadParquetFile(t.Context(), bkt, schema.LabelsPfileNameForShard(meta.Name, i))
+		lf, err := loadParquetFile(t.Context(), bkt, schema.DownsampledLabelsPfileNameForShard(meta.Name, i))
 		if err != nil {
 			t.Fatalf("unable to load label parquet file for shard %d: %s", i, err)
 		}
-		cf, err := loadParquetFile(t.Context(), bkt, schema.ChunksPfileNameForShard(meta.Name, i))
+		cf, err := loadParquetFile(t.Context(), bkt, schema.DownsampledChunksPfileNameForShard(meta.Name, i))
 		if err != nil {
 			t.Fatalf("unable to load chunk parquet file for shard %d: %s", i, err)
 		}
