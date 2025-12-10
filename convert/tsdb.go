@@ -19,10 +19,11 @@ import (
 	"github.com/prometheus/prometheus/tsdb/chunks"
 	"github.com/prometheus/prometheus/tsdb/tombstones"
 	"github.com/prometheus/prometheus/util/annotations"
+	"github.com/thanos-io/thanos/pkg/compact/downsample"
 
+	utildownsample "github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/encoding"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
-	"github.com/thanos-io/thanos/pkg/compact/downsample"
 )
 
 type indexRowReader struct {
@@ -51,10 +52,7 @@ type indexRowReader struct {
 	maxColumn     int
 	counterColumn int
 
-	downsampled bool
-
-	labelFileNamer func(name string, shard int) string
-	chunkFileNamer func(name string, shard int) string
+	downsampledResolution utildownsample.Resolution
 }
 
 var _ parquet.RowReader = &indexRowReader{}
@@ -79,7 +77,7 @@ func (rr *indexRowReader) Schema() *parquet.Schema {
 }
 
 func (rr *indexRowReader) ReadRows(buf []parquet.Row) (int, error) {
-	if rr.downsampled {
+	if rr.downsampledResolution != utildownsample.ResolutionRaw {
 		return rr.readDownsampledRows(buf)
 	}
 	return rr.readNonDownsampledRows(buf)

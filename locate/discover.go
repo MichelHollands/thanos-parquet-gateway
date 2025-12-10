@@ -23,6 +23,7 @@ import (
 	"github.com/thanos-io/thanos/pkg/block/metadata"
 	"github.com/thanos-io/thanos/pkg/compact/downsample"
 
+	utildownsample "github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/proto/metapb"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
 )
@@ -72,7 +73,7 @@ func (s *Discoverer) Metas() map[string]schema.Meta {
 	return res
 }
 
-func (s *Discoverer) Discover(ctx context.Context) error {
+func (s *Discoverer) Discover(ctx context.Context, resolution utildownsample.Resolution) error {
 	m := make(map[string][]string)
 	err := s.bkt.Iter(ctx, "", func(n string) error {
 		id, file, ok := schema.SplitBlockPath(n)
@@ -100,7 +101,7 @@ func (s *Discoverer) Discover(ctx context.Context) error {
 			defer close(workerC)
 
 			for k, v := range m {
-				if !slices.Contains(v, schema.MetaFile) {
+				if !slices.ContainsFunc(v, func(a string) bool { return strings.Contains(a, schema.MetaFile) }) {
 					// skip incomplete block
 					continue
 				}
@@ -120,7 +121,7 @@ func (s *Discoverer) Discover(ctx context.Context) error {
 			go func() {
 				defer wg.Done()
 				for k := range workerC {
-					meta, err := readMetaFile(ctx, s.bkt, k)
+					meta, err := readMetaFile(ctx, s.bkt, k, resolution)
 					if err != nil {
 						metaC <- metaOrError{err: fmt.Errorf("unable to read meta file for %q: %w", k, err)}
 					} else {
@@ -136,7 +137,7 @@ func (s *Discoverer) Discover(ctx context.Context) error {
 
 	am := make(map[string]struct{})
 	for k, v := range m {
-		if !slices.Contains(v, schema.MetaFile) {
+		if !slices.ContainsFunc(v, func(a string) bool { return strings.Contains(a, schema.MetaFile) }) {
 			// skip incomplete block
 			continue
 		}
@@ -176,8 +177,8 @@ func (s *Discoverer) Discover(ctx context.Context) error {
 	return nil
 }
 
-func readMetaFile(ctx context.Context, bkt objstore.Bucket, name string) (schema.Meta, error) {
-	mfile := schema.MetaFileNameForBlock(name)
+func readMetaFile(ctx context.Context, bkt objstore.Bucket, name string, resolution utildownsample.Resolution) (schema.Meta, error) {
+	mfile := schema.MetaFileNameForBlock(name, resolution)
 	if _, err := bkt.Attributes(ctx, mfile); err != nil {
 		return schema.Meta{}, fmt.Errorf("unable to attr %s: %w", mfile, err)
 	}

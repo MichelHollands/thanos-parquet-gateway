@@ -27,6 +27,7 @@ import (
 	"github.com/thanos-io/thanos/pkg/block/metadata"
 	"github.com/thanos-io/thanos/pkg/compact/downsample"
 
+	utildownsample "github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 	"github.com/thanos-io/thanos-parquet-gateway/locate"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
@@ -164,17 +165,17 @@ func TestReadingDownsampledWithShardedIndexRowReader(t *testing.T) {
 	maxt := downsampledBlock.MaxTime()
 
 	cfg := convertOpts{
-		rowGroupSize:        1_000_000,
-		numRowGroups:        6,
-		sortingColumns:      [][]string{{schema.LabelNameToColumn(labels.MetricName)}},
-		bloomfilterColumns:  [][]string{{schema.LabelNameToColumn(labels.MetricName)}},
-		labelBufferPool:     parquet.NewBufferPool(),
-		chunkbufferPool:     parquet.NewBufferPool(),
-		encodingConcurrency: 1,
-		labelPageBufferSize: int(256 * units.KiB),
-		chunkPageBufferSize: int(2 * units.MiB),
-		writeConcurrency:    1,
-		downsampled:         true,
+		rowGroupSize:         1_000_000,
+		numRowGroups:         6,
+		sortingColumns:       [][]string{{schema.LabelNameToColumn(labels.MetricName)}},
+		bloomfilterColumns:   [][]string{{schema.LabelNameToColumn(labels.MetricName)}},
+		labelBufferPool:      parquet.NewBufferPool(),
+		chunkbufferPool:      parquet.NewBufferPool(),
+		encodingConcurrency:  1,
+		labelPageBufferSize:  int(256 * units.KiB),
+		chunkPageBufferSize:  int(2 * units.MiB),
+		writeConcurrency:     1,
+		downsampleResolution: utildownsample.Resolution5m,
 	}
 
 	readers, err := shardedIndexRowReader(ctx, mint, maxt, []Convertible{downsampledBlock}, cfg)
@@ -371,7 +372,7 @@ func TestConversionOfDownsampled(t *testing.T) {
 		RowGroupSize(250),
 		RowGroupCount(2),
 		LabelPageBufferSize(units.KiB), // results in 2 pages
-		Downsampled(true),
+		Downsampled(utildownsample.Resolution5m),
 	}
 	if _, err := ConvertTSDBBlock(t.Context(), "", bkt, startTime, []Convertible{downsampledBlock}, logger, opts...); err != nil {
 		t.Fatalf("unable to convert tsdb block: %s", err)
@@ -379,7 +380,7 @@ func TestConversionOfDownsampled(t *testing.T) {
 
 	// Check contents of bucket
 	discoverer := locate.NewDiscoverer(bkt)
-	if err := discoverer.Discover(t.Context()); err != nil {
+	if err := discoverer.Discover(t.Context(), utildownsample.Resolution5m); err != nil {
 		t.Fatalf("unable to convert parquet block: %s", err)
 	}
 	metas := discoverer.Metas()
@@ -395,11 +396,11 @@ func TestConversionOfDownsampled(t *testing.T) {
 
 	totalRows := int64(0)
 	for i := range int(meta.Shards) {
-		lf, err := loadParquetFile(t.Context(), bkt, schema.DownsampledLabelsPfileNameForShard(meta.Name, i))
+		lf, err := loadParquetFile(t.Context(), bkt, schema.LabelsPfileNameForShard(meta.Name, i, utildownsample.Resolution5m))
 		if err != nil {
 			t.Fatalf("unable to load label parquet file for shard %d: %s", i, err)
 		}
-		cf, err := loadParquetFile(t.Context(), bkt, schema.DownsampledChunksPfileNameForShard(meta.Name, i))
+		cf, err := loadParquetFile(t.Context(), bkt, schema.ChunksPfileNameForShard(meta.Name, i, utildownsample.Resolution5m))
 		if err != nil {
 			t.Fatalf("unable to load chunk parquet file for shard %d: %s", i, err)
 		}
@@ -493,7 +494,7 @@ func TestConversionOfLocalDownsampledBlock(t *testing.T) {
 		RowGroupSize(250),
 		RowGroupCount(2),
 		LabelPageBufferSize(units.KiB), // results in 2 pages
-		Downsampled(true),
+		Downsampled(utildownsample.Resolution5m),
 	}
 	if _, err := ConvertTSDBBlock(t.Context(), "", bkt, startTime, []Convertible{downsampledBlock}, logger, opts...); err != nil {
 		t.Fatalf("unable to convert tsdb block: %s", err)
@@ -501,7 +502,7 @@ func TestConversionOfLocalDownsampledBlock(t *testing.T) {
 
 	// Check contents of bucket
 	discoverer := locate.NewDiscoverer(bkt)
-	if err := discoverer.Discover(t.Context()); err != nil {
+	if err := discoverer.Discover(t.Context(), utildownsample.Resolution5m); err != nil {
 		t.Fatalf("unable to convert parquet block: %s", err)
 	}
 	metas := discoverer.Metas()
@@ -517,11 +518,11 @@ func TestConversionOfLocalDownsampledBlock(t *testing.T) {
 
 	totalRows := int64(0)
 	for i := range int(meta.Shards) {
-		lf, err := loadParquetFile(t.Context(), bkt, schema.DownsampledLabelsPfileNameForShard(meta.Name, i))
+		lf, err := loadParquetFile(t.Context(), bkt, schema.LabelsPfileNameForShard(meta.Name, i, utildownsample.Resolution5m))
 		if err != nil {
 			t.Fatalf("unable to load label parquet file for shard %d: %s", i, err)
 		}
-		cf, err := loadParquetFile(t.Context(), bkt, schema.DownsampledChunksPfileNameForShard(meta.Name, i))
+		cf, err := loadParquetFile(t.Context(), bkt, schema.ChunksPfileNameForShard(meta.Name, i, utildownsample.Resolution5m))
 		if err != nil {
 			t.Fatalf("unable to load chunk parquet file for shard %d: %s", i, err)
 		}

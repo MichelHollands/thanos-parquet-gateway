@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 )
 
@@ -75,20 +76,34 @@ func BlockNameForDay(d util.Date, externalLabelValue string) string {
 	return fmt.Sprintf(dateFormat, year, int(month), day) + "/" + externalLabelValue
 }
 
-func LabelsPfileNameForShard(name string, shard int) string {
+func LabelsPfileNameForShard(name string, shard int, resolution downsample.Resolution) string {
+	switch resolution {
+	case downsample.Resolution5m:
+		return fmt.Sprintf("%s/5m.%d.%s", name, shard, "labels.parquet")
+	case downsample.Resolution1h:
+		return fmt.Sprintf("%s/1h.%d.%s", name, shard, "labels.parquet")
+	}
+
 	return fmt.Sprintf("%s/%d.%s", name, shard, "labels.parquet")
 }
-func ChunksPfileNameForShard(name string, shard int) string {
+func ChunksPfileNameForShard(name string, shard int, resolution downsample.Resolution) string {
+	switch resolution {
+	case downsample.Resolution5m:
+		return fmt.Sprintf("%s/5m.%d.%s", name, shard, "chunks.parquet")
+	case downsample.Resolution1h:
+		return fmt.Sprintf("%s/1h.%d.%s", name, shard, "chunks.parquet")
+	}
+
 	return fmt.Sprintf("%s/%d.%s", name, shard, "chunks.parquet")
 }
 
-func DownsampledLabelsPfileNameForShard(name string, shard int) string {
-	return fmt.Sprintf("%s/%d.%s", name, shard, "downsampled-labels.parquet")
-}
-func DownsampledChunksPfileNameForShard(name string, shard int) string {
-	return fmt.Sprintf("%s/%d.%s", name, shard, "downsampled-chunks.parquet")
-}
+func MetaFileNameForBlock(name string, resolution downsample.Resolution) string {
+	switch resolution {
+	case downsample.Resolution5m:
+		return fmt.Sprintf("%s/5m.%s", name, MetaFile)
+	case downsample.Resolution1h:
+		return fmt.Sprintf("%s/1h.%s", name, MetaFile)
+	}
 
-func MetaFileNameForBlock(name string) string {
 	return fmt.Sprintf("%s/%s", name, MetaFile)
 }

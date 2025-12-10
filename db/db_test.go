@@ -30,6 +30,7 @@ import (
 
 	"github.com/thanos-io/thanos-parquet-gateway/convert"
 	"github.com/thanos-io/thanos-parquet-gateway/db"
+	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/warnings"
 	"github.com/thanos-io/thanos-parquet-gateway/locate"
@@ -1364,7 +1365,7 @@ func storageToDBWithBkt(tb testing.TB, st *teststorage.TestStorage, bkt objstore
 	}
 
 	discoverer := locate.NewDiscoverer(bkt)
-	if err := discoverer.Discover(ctx); err != nil {
+	if err := discoverer.Discover(ctx, downsample.ResolutionRaw); err != nil {
 		tb.Fatal(err)
 	}
 	syncer := locate.NewSyncer(bkt, locate.BlockOptions(locate.LabelFilesDir(tb.TempDir())))

@@ -32,6 +32,7 @@ import (
 	"github.com/thanos-io/objstore"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/encoding"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 	"github.com/thanos-io/thanos-parquet-gateway/proto/metapb"
@@ -71,7 +72,7 @@ type convertOpts struct {
 	chunkPageBufferSize int
 	writeConcurrency    int
 
-	downsampled bool
+	downsampleResolution downsample.Resolution
 }
 
 func (cfg convertOpts) buildBloomfilterColumns() []parquet.BloomFilterColumn {
@@ -155,9 +156,9 @@ func WriteConcurrency(c int) ConvertOption {
 	}
 }
 
-func Downsampled(b bool) ConvertOption {
+func Downsampled(b downsample.Resolution) ConvertOption {
 	return func(opts *convertOpts) {
-		opts.downsampled = b
+		opts.downsampleResolution = b
 	}
 }
 
@@ -230,7 +231,7 @@ func ConvertTSDBBlock(
 	if err != nil {
 		return 0, fmt.Errorf("failed to convert shards in parallel: %w", err)
 	}
-	if err := writeMetaFile(ctx, start, end, name, int64(len(shardedRowReaders)), bkt); err != nil {
+	if err := writeMetaFile(ctx, start, end, name, int64(len(shardedRowReaders)), bkt, cfg.downsampleResolution); err != nil {
 		return 0, fmt.Errorf("failed to write meta file: %w", err)
 	}
 	lastSuccessfulConvertTime.SetToCurrentTime()
@@ -251,7 +252,7 @@ type blockSeries struct {
 	labels    labels.Labels
 }
 
-func writeMetaFile(ctx context.Context, start int64, end int64, name string, numShards int64, bkt objstore.Bucket) error {
+func writeMetaFile(ctx context.Context, start int64, end int64, name string, numShards int64, bkt objstore.Bucket, resolution downsample.Resolution) error {
 	meta := &metapb.Metadata{
 		Version: schema.V2,
 		Mint:    start,
@@ -263,7 +264,8 @@ func writeMetaFile(ctx context.Context, start int64, end int64, name string, num
 	if err != nil {
 		return fmt.Errorf("unable to marshal meta bytes: %w", err)
 	}
-	if err := bkt.Upload(ctx, schema.MetaFileNameForBlock(name), bytes.NewReader(metaBytes)); err != nil {
+	metaFileName := schema.MetaFileNameForBlock(name, resolution)
+	if err := bkt.Upload(ctx, metaFileName, bytes.NewReader(metaBytes)); err != nil {
 		return fmt.Errorf("unable to upload meta file: %w", err)
 	}
 
@@ -367,7 +369,7 @@ func shardedIndexRowReader(
 				})
 			}
 			var seriesSet storage.ChunkSeriesSet
-			if opts.downsampled {
+			if opts.downsampleResolution != downsample.ResolutionRaw {
 				compareFunc := func(a, b labels.Labels) int {
 					for _, lb := range opts.sortLabels {
 						if c := strings.Compare(a.Get(lb), b.Get(lb)); c != 0 {
@@ -398,20 +400,14 @@ func shardedIndexRowReader(
 		var s *parquet.Schema
 		var chunksProjection schema.Projection
 		var labelsProjection schema.Projection
-		var labelFileNamer func(name string, shard int) string
-		var chunkFileNamer func(name string, shard int) string
-		if opts.downsampled {
+		if opts.downsampleResolution != downsample.ResolutionRaw {
 			s = schema.BuildDownsampledSchemaFromLabels(slices.Compact(lbls))
 			chunksProjection = schema.DownsampledChunkProjection
 			labelsProjection = schema.DownsampledLabelsProjection
-			labelFileNamer = schema.DownsampledLabelsPfileNameForShard
-			chunkFileNamer = schema.DownsampledChunksPfileNameForShard
 		} else {
 			s = schema.BuildSchemaFromLabels(slices.Compact(lbls))
 			chunksProjection = schema.ChunkProjection
 			labelsProjection = schema.LabelsProjection
-			labelFileNamer = schema.LabelsPfileNameForShard
-			chunkFileNamer = schema.ChunksPfileNameForShard
 		}
 
 		shardIndexRowReader[shardIdx] = &indexRowReader{
@@ -438,10 +434,7 @@ func shardedIndexRowReader(
 			maxColumn:     columnIDForKnownColumn(s, schema.MaxColumn),
 			counterColumn: columnIDForKnownColumn(s, schema.CounterColumn),
 
-			downsampled: opts.downsampled,
-
-			labelFileNamer: labelFileNamer,
-			chunkFileNamer: chunkFileNamer,
+			downsampledResolution: opts.downsampleResolution,
 		}
 	}
 	ok = true
@@ -667,7 +660,7 @@ func (c *converter) convert(ctx context.Context) error {
 // Since we have to compute the schema from the whole TSDB Block it is highly likely that the
 // labels parquet file we wrote just now contains many empty columns - we project them away again
 func (c *converter) optimizeShard(ctx context.Context) (rerr error) {
-	rc, err := c.bkt.Get(ctx, c.rr.labelFileNamer(c.name, c.shard))
+	rc, err := c.bkt.Get(ctx, schema.LabelsPfileNameForShard(c.name, c.shard, c.rr.downsampledResolution))
 	if err != nil {
 		return fmt.Errorf("unable to fetch labels parquet file: %w", err)
 	}
@@ -734,7 +727,7 @@ func (c *converter) optimizeShard(ctx context.Context) (rerr error) {
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("unable to close writer: %w", err)
 	}
-	if err := c.bkt.Upload(ctx, c.rr.labelFileNamer(c.name, c.shard), buf); err != nil {
+	if err := c.bkt.Upload(ctx, schema.LabelsPfileNameForShard(c.name, c.shard, c.rr.downsampledResolution), buf); err != nil {
 		return fmt.Errorf("unable to override optimized labels parquet file: %w", err)
 	}
 
@@ -745,11 +738,11 @@ func (c *converter) convertShard(ctx context.Context) (_ bool, rerr error) {
 	s := c.rr.Schema()
 
 	w, err := newSplitFileWriter(ctx, c.bkt, s, map[string]writerConfig{
-		c.rr.labelFileNamer(c.name, c.shard): {
+		schema.LabelsPfileNameForShard(c.name, c.shard, c.rr.downsampledResolution): {
 			s:    schema.WithCompression(c.rr.labelsProjection(s)),
 			opts: c.labelWriterOptions(),
 		},
-		c.rr.chunkFileNamer(c.name, c.shard): {
+		schema.ChunksPfileNameForShard(c.name, c.shard, c.rr.downsampledResolution): {
 			s:    schema.WithCompression(c.rr.chunksProjection(s)),
 			opts: c.chunkWriterOptions(),
 		},

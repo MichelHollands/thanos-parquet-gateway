@@ -29,6 +29,7 @@ import (
 	"gopkg.in/alecthomas/kingpin.v2"
 
 	"github.com/thanos-io/thanos-parquet-gateway/convert"
+	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/locate"
 )
 
@@ -195,7 +196,7 @@ func registerConvertApp(app *kingpin.Application) (*kingpin.CmdClause, func(cont
 				if err := runutil.Retry(opts.conversion.retryInterval, iterCtx.Done(), func() error {
 					// Sync parquet files once here so we have the latest view
 					log.Info("Discovering parquet blocks before conversion")
-					if err := parquetDiscoverer.Discover(iterCtx); err != nil {
+					if err := parquetDiscoverer.Discover(iterCtx, downsample.ResolutionRaw); err != nil {
 						log.Error("Unable to discover parquet blocks", "error", err)
 						return err
 					}

@@ -25,6 +25,7 @@ import (
 	"github.com/thanos-io/objstore"
 
 	"github.com/thanos-io/thanos-parquet-gateway/db"
+	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
 )
 
@@ -236,7 +237,7 @@ func bucketReaderFromContext(bkt objstore.Bucket, name string) func(context.Cont
 }
 
 func readShard(ctx context.Context, bkt objstore.Bucket, m schema.Meta, i int, cfg blockConfig) (s *db.Shard, err error) {
-	chunkspfile := schema.ChunksPfileNameForShard(m.Name, i)
+	chunkspfile := schema.ChunksPfileNameForShard(m.Name, i, downsample.ResolutionRaw)
 	attrs, err := bkt.Attributes(ctx, chunkspfile)
 	if err != nil {
 		return nil, fmt.Errorf("unable to attr chunks parquet file %q: %w", chunkspfile, err)
@@ -255,7 +256,7 @@ func readShard(ctx context.Context, bkt objstore.Bucket, m schema.Meta, i int, c
 		return nil, fmt.Errorf("unable to open chunks parquet file %q: %w", chunkspfile, err)
 	}
 
-	labelspfile := schema.LabelsPfileNameForShard(m.Name, i)
+	labelspfile := schema.LabelsPfileNameForShard(m.Name, i, downsample.ResolutionRaw)
 	labelspfilePath := filepath.Join(cfg.labelFilesDir, url.PathEscape(labelspfile))
 
 	// If we were not able to read the file for any reason we delete it and retry.

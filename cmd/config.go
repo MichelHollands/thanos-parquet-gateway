@@ -32,6 +32,7 @@ import (
 	"github.com/thanos-io/objstore/client"
 	"github.com/thanos-io/thanos/pkg/runutil"
 
+	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/locate"
 )
 
@@ -279,7 +280,7 @@ func setupDiscovery(ctx context.Context, g *run.Group, log *slog.Logger, bkt obj
 
 	iterCtx, iterCancel := context.WithTimeout(ctx, opts.discoveryInterval)
 	defer iterCancel()
-	if err := discoverer.Discover(iterCtx); err != nil {
+	if err := discoverer.Discover(iterCtx, downsample.ResolutionRaw); err != nil {
 		return nil, fmt.Errorf("unable to run initial discovery: %w", err)
 	}
 
@@ -290,7 +291,7 @@ func setupDiscovery(ctx context.Context, g *run.Group, log *slog.Logger, bkt obj
 
 			iterCtx, iterCancel := context.WithTimeout(ctx, opts.discoveryInterval)
 			defer iterCancel()
-			if err := discoverer.Discover(iterCtx); err != nil {
+			if err := discoverer.Discover(iterCtx, downsample.ResolutionRaw); err != nil {
 				log.Warn("Unable to discover new blocks", slog.Any("err", err))
 			}
 			return nil

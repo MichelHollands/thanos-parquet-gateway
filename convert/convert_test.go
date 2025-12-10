@@ -25,6 +25,7 @@ import (
 	"github.com/thanos-io/objstore/providers/filesystem"
 	"go.uber.org/goleak"
 
+	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 	"github.com/thanos-io/thanos-parquet-gateway/locate"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
@@ -78,7 +79,7 @@ func TestConverter(t *testing.T) {
 	}
 
 	discoverer := locate.NewDiscoverer(bkt)
-	if err := discoverer.Discover(t.Context()); err != nil {
+	if err := discoverer.Discover(t.Context(), downsample.ResolutionRaw); err != nil {
 		t.Fatalf("unable to convert parquet block: %s", err)
 	}
 	metas := discoverer.Metas()
@@ -94,11 +95,11 @@ func TestConverter(t *testing.T) {
 
 	totalRows := int64(0)
 	for i := range int(meta.Shards) {
-		lf, err := loadParquetFile(t.Context(), bkt, schema.LabelsPfileNameForShard(meta.Name, i))
+		lf, err := loadParquetFile(t.Context(), bkt, schema.LabelsPfileNameForShard(meta.Name, i, downsample.ResolutionRaw))
 		if err != nil {
 			t.Fatalf("unable to load label parquet file for shard %d: %s", i, err)
 		}
-		cf, err := loadParquetFile(t.Context(), bkt, schema.ChunksPfileNameForShard(meta.Name, i))
+		cf, err := loadParquetFile(t.Context(), bkt, schema.ChunksPfileNameForShard(meta.Name, i, downsample.ResolutionRaw))
 		if err != nil {
 			t.Fatalf("unable to load chunk parquet file for shard %d: %s", i, err)
 		}

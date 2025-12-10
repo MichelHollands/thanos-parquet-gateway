@@ -27,6 +27,7 @@ import (
 	"go.uber.org/goleak"
 
 	"github.com/thanos-io/thanos-parquet-gateway/convert"
+	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 )
 
@@ -48,7 +49,7 @@ func TestDiscoverer(t *testing.T) {
 			tt.Fatalf("unable to create block for day: %s", err)
 		}
 
-		if err := discoverer.Discover(ctx); err != nil {
+		if err := discoverer.Discover(ctx, downsample.ResolutionRaw); err != nil {
 			tt.Fatalf("unable to discover tsdb metas: %s", err)
 		}
 
@@ -63,7 +64,7 @@ func TestDiscoverer(t *testing.T) {
 			tt.Fatalf("unable to create block for day: %s", err)
 		}
 
-		if err := discoverer.Discover(ctx); err != nil {
+		if err := discoverer.Discover(ctx, downsample.ResolutionRaw); err != nil {
 			tt.Fatalf("unable to discover tsdb metas: %s", err)
 		}
 
