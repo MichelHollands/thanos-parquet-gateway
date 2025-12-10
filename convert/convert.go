@@ -736,15 +736,16 @@ func (c *converter) optimizeShard(ctx context.Context) (rerr error) {
 
 func (c *converter) convertShard(ctx context.Context) (_ bool, rerr error) {
 	s := c.rr.Schema()
+	p := parquet.KeyValueMetadata("resolution", c.rr.downsampledResolution.String())
 
 	w, err := newSplitFileWriter(ctx, c.bkt, s, map[string]writerConfig{
 		schema.LabelsPfileNameForShard(c.name, c.shard, c.rr.downsampledResolution): {
 			s:    schema.WithCompression(c.rr.labelsProjection(s)),
-			opts: c.labelWriterOptions(),
+			opts: append(c.labelWriterOptions(), p),
 		},
 		schema.ChunksPfileNameForShard(c.name, c.shard, c.rr.downsampledResolution): {
 			s:    schema.WithCompression(c.rr.chunksProjection(s)),
-			opts: c.chunkWriterOptions(),
+			opts: append(c.chunkWriterOptions(), p),
 		},
 	},
 	)

@@ -503,7 +503,7 @@ func TestConversionOfLocalDownsampledBlock(t *testing.T) {
 	// Check contents of bucket
 	discoverer := locate.NewDiscoverer(bkt)
 	if err := discoverer.Discover(t.Context(), utildownsample.Resolution5m); err != nil {
-		t.Fatalf("unable to convert parquet block: %s", err)
+		t.Fatalf("unable to discover parquet blocks: %s", err)
 	}
 	metas := discoverer.Metas()
 
@@ -522,7 +522,8 @@ func TestConversionOfLocalDownsampledBlock(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unable to load label parquet file for shard %d: %s", i, err)
 		}
-		cf, err := loadParquetFile(t.Context(), bkt, schema.ChunksPfileNameForShard(meta.Name, i, utildownsample.Resolution5m))
+		cfName := schema.ChunksPfileNameForShard(meta.Name, i, utildownsample.Resolution5m)
+		cf, err := loadParquetFile(t.Context(), bkt, cfName)
 		if err != nil {
 			t.Fatalf("unable to load chunk parquet file for shard %d: %s", i, err)
 		}
@@ -531,48 +532,230 @@ func TestConversionOfLocalDownsampledBlock(t *testing.T) {
 		}
 		totalRows += lf.NumRows()
 
-		for _, rg := range cf.RowGroups() {
-			r := rg.Rows()
-			rows := make([]parquet.Row, 10)
-			n, err := r.ReadRows(rows)
-			if err != nil && err != io.EOF {
-				t.Fatalf("unable to read rows from chunk file for shard %d: %s", i, err)
-			}
-			if err == io.EOF && n == 0 {
-				continue
-			}
-			for j := range n {
-				row := rows[j]
-				row.Range(func(columnIndex int, columnValues []parquet.Value) bool {
-					colName := cf.Schema().Columns()[columnIndex][0]
-					var count int
-					var skip bool
-					switch colName {
-					case schema.CountColumn:
-						count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrCount))
-					case schema.CounterColumn:
-						count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrCounter))
-					case schema.MaxColumn:
-						count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrMax))
-					case schema.MinColumn:
-						count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrMin))
-					case schema.SumColumn:
-						count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrSum))
-					case schema.LabelHashColumn, schema.LabelIndexColumn, schema.LabelColumnPrefix:
-						skip = true
-					default:
-						t.Fatalf("unexpected column %s", colName)
-					}
-
-					if !skip && count == 0 {
-						t.Fatalf("no samples found in column %s", colName)
-					}
-					return true
-				})
-			}
-		}
+		checkValuesChunkFile(t, cfName, cf)
 	}
 	if totalRows != int64(450000) {
 		t.Fatalf("invalid nr of rows: %d", totalRows)
+	}
+}
+
+func checkValuesChunkFile(t *testing.T, name string, cf *parquet.File) {
+	t.Helper()
+	for _, rg := range cf.RowGroups() {
+		r := rg.Rows()
+		rows := make([]parquet.Row, 10)
+		n, err := r.ReadRows(rows)
+		if err != nil && err != io.EOF {
+			t.Fatalf("unable to read rows from chunk file %v: %s", name, err)
+		}
+		if err == io.EOF && n == 0 {
+			continue
+		}
+		for j := range n {
+			row := rows[j]
+			row.Range(func(columnIndex int, columnValues []parquet.Value) bool {
+				colName := cf.Schema().Columns()[columnIndex][0]
+				var count int
+				var skip bool
+				switch colName {
+				case schema.CountColumn:
+					count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrCount))
+				case schema.CounterColumn:
+					count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrCounter))
+				case schema.MaxColumn:
+					count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrMax))
+				case schema.MinColumn:
+					count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrMin))
+				case schema.SumColumn:
+					count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrSum))
+				case schema.LabelHashColumn, schema.LabelIndexColumn, schema.LabelColumnPrefix:
+					skip = true
+				default:
+					t.Fatalf("unexpected column %s", colName)
+				}
+
+				if !skip && count == 0 {
+					t.Fatalf("no samples found in column %s", colName)
+				}
+				return true
+			})
+		}
+	}
+}
+
+// Helper function to create multiple downsampled blocks from testdata/input.
+func createMultipleDownsampledBlocks(t *testing.T, resolution utildownsample.Resolution) string {
+	tmpDir := t.TempDir()
+	downsampledDir := tmpDir
+	if err := os.MkdirAll(downsampledDir, 0755); err != nil {
+		t.Fatalf("failed to create downsampled directory: %v", err)
+	}
+
+	entries, err := os.ReadDir("testdata/input")
+	if err != nil {
+		t.Fatalf("failed to read input directory: %v", err)
+	}
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+
+		dirName := filepath.Join("testdata/input", entry.Name())
+
+		blk, err := tsdb.OpenBlock(nil, dirName, downsample.NewPool(), nil)
+		if err != nil {
+			t.Fatalf("failed to open block: %v", err)
+		}
+
+		meta, err := metadata.ReadFromDir(dirName)
+		if err != nil {
+			t.Fatalf("failed to read metadata: %v", err)
+		}
+
+		logger := log.NewNopLogger()
+		_, err = downsample.Downsample(
+			t.Context(),
+			logger,
+			meta,
+			blk,
+			downsampledDir,
+			int64(resolution),
+		)
+		if err != nil {
+			t.Fatalf("failed to downsample block: %v", err)
+		}
+	}
+	return tmpDir
+}
+
+func TestConvertingMultipleDownsampledBlocks5m(t *testing.T) {
+	testConvertingMultipleDownsampledBlocksHelper(t, utildownsample.Resolution5m)
+}
+
+func TestConvertingMultipleDownsampledBlocks1h(t *testing.T) {
+	testConvertingMultipleDownsampledBlocksHelper(t, utildownsample.Resolution1h)
+}
+
+func testConvertingMultipleDownsampledBlocksHelper(t *testing.T, resolution utildownsample.Resolution) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+
+	downsampledDir := createMultipleDownsampledBlocks(t, resolution)
+
+	tmpDir := t.TempDir()
+	fmt.Printf("using bucket in %v\n", tmpDir)
+	bkt, err := filesystem.NewBucket(tmpDir)
+	if err != nil {
+		t.Fatalf("unable to create bucket: %s", err)
+	}
+	t.Cleanup(func() { _ = bkt.Close() })
+
+	var downsampledBlocks []Convertible
+
+	entries, err := os.ReadDir(downsampledDir)
+	if err != nil {
+		t.Fatalf("failed to read input directory: %v", err)
+	}
+
+	var minTime int64 = math.MaxInt64
+	var maxTime int64 = 0
+	pool := downsample.NewPool()
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dirName := filepath.Join(downsampledDir, entry.Name())
+
+		downsampledBlock, err := tsdb.OpenBlock(nil, dirName, pool, nil)
+		if err != nil {
+			t.Fatalf("failed to open downsampled block: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := downsampledBlock.Close(); err != nil {
+				t.Logf("error closing downsampled block: %v", err)
+			}
+		})
+
+		meta, err := metadata.ReadFromDir(dirName)
+		if err != nil {
+			t.Fatalf("failed to read metadata: %v", err)
+		}
+
+		if meta.MinTime < minTime {
+			minTime = meta.MinTime
+		}
+		if meta.MaxTime > maxTime {
+			maxTime = meta.MaxTime
+		}
+
+		downsampledBlocks = append(downsampledBlocks, downsampledBlock)
+	}
+
+	if len(downsampledBlocks) == 0 {
+		t.Fatalf("no downsampled blocks found")
+	}
+
+	dates := util.SplitIntoDates(minTime, maxTime)
+	if len(dates) != 8 {
+		t.Fatalf("expected 8 dates, got %d (mint: %v, maxt: %v)", len(dates), time.UnixMilli(minTime), time.UnixMilli(maxTime))
+	}
+
+	for _, date := range dates {
+		opts := []ConvertOption{
+			SortBy(labels.MetricName),
+			RowGroupSize(250),
+			RowGroupCount(2),
+			LabelPageBufferSize(units.KiB), // results in 2 pages
+			Downsampled(resolution),
+		}
+		if _, err := ConvertTSDBBlock(t.Context(), "", bkt, date, downsampledBlocks, logger, opts...); err != nil {
+			t.Fatalf("unable to convert tsdb block: %s", err)
+		}
+	}
+
+	// Check contents of bucket
+	for _, date := range dates {
+		dt := date.ToTime()
+		dayDir := filepath.Join(tmpDir, dt.Format("2006/01/02"))
+		res := resolution.String()
+		expectedFiles := []string{dayDir, dayDir + "/" + res + ".meta.pb", dayDir + "/" + res + ".0.labels.parquet", dayDir + "/" + res + ".0.chunks.parquet"}
+		for _, p := range expectedFiles {
+			_, err := os.Stat(p)
+			if err != nil {
+				t.Fatalf("expected path %s to exist: %v", p, err)
+			}
+		}
+	}
+
+	discoverer := locate.NewDiscoverer(bkt)
+	if err := discoverer.Discover(t.Context(), resolution); err != nil {
+		t.Fatalf("unable to discover parquet blocks: %s", err)
+	}
+	metas := discoverer.Metas()
+
+	if n := len(metas); n != 8 {
+		t.Fatalf("unexpected number of metas: %d", n)
+	}
+
+	for _, meta := range metas {
+		if n := meta.Shards; n != 1 {
+			t.Fatalf("unexpected number of shards: %d", n)
+		}
+
+		lf, err := loadParquetFile(t.Context(), bkt, schema.LabelsPfileNameForShard(meta.Name, 0, resolution))
+		if err != nil {
+			t.Fatalf("unable to load label parquet file for shard %d: %s", 0, err)
+		}
+		cfName := schema.ChunksPfileNameForShard(meta.Name, 0, resolution)
+		cf, err := loadParquetFile(t.Context(), bkt, cfName)
+		if err != nil {
+			t.Fatalf("unable to load chunk parquet file for shard %d: %s", 0, err)
+		}
+		if cf.NumRows() != lf.NumRows() {
+			t.Fatalf("labels and chunk file have different numbers of rows (%d vs %d) for shard 0", lf.NumRows(), cf.NumRows())
+		}
+
+		checkValuesChunkFile(t, cfName, cf)
 	}
 }

@@ -1,0 +1,26 @@
+{
+	"ulid": "01KC4F02HXEZ10TDHK4DZ7MMRE",
+	"minTime": 1764784815009,
+	"maxTime": 1764792015001,
+	"stats": {
+		"numSamples": 9640,
+		"numSeries": 60,
+		"numChunks": 140
+	},
+	"compaction": {
+		"level": 1,
+		"sources": [
+			"01KC4F02HXEZ10TDHK4DZ7MMRE"
+		]
+	},
+	"version": 1,
+	"thanos": {
+		"labels": {
+			"cluster": "four"
+		},
+		"downsample": {
+			"resolution": 0
+		},
+		"source": "blockgen"
+	}
+}
