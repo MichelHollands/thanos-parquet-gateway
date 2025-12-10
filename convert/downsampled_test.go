@@ -658,7 +658,7 @@ func testConvertingMultipleDownsampledBlocksHelper(t *testing.T, resolution util
 	}
 
 	var minTime int64 = math.MaxInt64
-	var maxTime int64 = 0
+	var maxTime int64
 	pool := downsample.NewPool()
 
 	for _, entry := range entries {
