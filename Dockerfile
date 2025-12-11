@@ -34,7 +34,7 @@ RUN PKG="github.com/thanos-io/thanos-parquet-gateway/pkg/version" && \
     GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -tags stringlabels -ldflags="${LDFLAGS}" -o thanos-parquet-gateway ./cmd/
 
 # Final stage
-FROM alpine:latest
+FROM alpine:3.22
 
 # Install runtime dependencies
 RUN apk add --no-cache \
