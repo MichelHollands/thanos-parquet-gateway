@@ -127,9 +127,11 @@ func (opts *discoveryOpts) registerConvertParquetFlags(cmd *kingpin.CmdClause) {
 func (opts *tsdbDiscoveryOpts) registerConvertTSDBFlags(cmd *kingpin.CmdClause) {
 	cmd.Flag("tsdb.discovery.interval", "interval to discover blocks").Default("30m").DurationVar(&opts.discoveryInterval)
 	cmd.Flag("tsdb.discovery.concurrency", "concurrency for loading metadata").Default("1").IntVar(&opts.discoveryConcurrency)
-	cmd.Flag("tsdb.discovery.min-block-age", "blocks that have metrics that are youner then this won't be loaded").Default("0s").DurationVar(&opts.discoveryMinBlockAge)
+	cmd.Flag("tsdb.discovery.min-block-age", "blocks that have metrics that are younger then this won't be loaded").Default("0s").DurationVar(&opts.discoveryMinBlockAge)
 	cmd.Flag("tsdb.discovery.use-downsampled", "if true, discover only downsampled (non raw) blocks").Default("false").BoolVar(&opts.useDownsampledBlocks)
 	MatchersVar(cmd.Flag("tsdb.discovery.select-external-labels", "only external labels matching this selector will be discovered").PlaceHolder("SELECTOR"), &opts.externalLabelMatchers)
+	cmd.Flag("tsdb.discovery.min-time", "relative start offset (e.g. -168h). By default conversion rounds to day start (00:00:00 UTC)").Default("0s").DurationVar(&opts.minTimeOffset)
+	cmd.Flag("tsdb.discovery.max-time", "relative end offset (e.g. -48h). By default conversion rounds to next day start (exclusive)").Default("0s").DurationVar(&opts.maxTimeOffset)
 }
 
 func (opts *apiOpts) registerConvertFlags(cmd *kingpin.CmdClause) {
@@ -201,7 +203,7 @@ func registerConvertApp(app *kingpin.Application) (*kingpin.CmdClause, func(cont
 						return err
 					}
 					log.Info("Converting next blocks", "sort_by", opts.conversion.sortLabels)
-					if err := advanceConversion(iterCtx, log, tsdbBkt, parquetBkt, tsdbDiscoverer, parquetDiscoverer, opts.conversion, externalLabelValue); err != nil {
+					if err := advanceConversion(iterCtx, log, tsdbBkt, parquetBkt, tsdbDiscoverer, parquetDiscoverer, opts.conversion, opts.tsdbDiscover.minTimeOffset, opts.tsdbDiscover.maxTimeOffset, externalLabelValue); err != nil {
 						log.Error("Unable to convert blocks", "error", err)
 						return err
 					}
@@ -228,6 +230,8 @@ func advanceConversion(
 	tsdbDiscoverer *locate.TSDBDiscoverer,
 	parquetDiscoverer *locate.Discoverer,
 	opts conversionOpts,
+	minTimeOffset time.Duration,
+	maxTimeOffset time.Duration,
 	externalLabelValue string,
 ) error {
 	blkDir := filepath.Join(opts.tempDir, ".blocks")
@@ -244,7 +248,10 @@ func advanceConversion(
 	parquetMetas := parquetDiscoverer.Metas()
 	tsdbMetas := tsdbDiscoverer.Metas()
 
-	plan := convert.NewPlanner(time.Now().Add(-opts.gracePeriod), opts.maxDays).Plan(tsdbMetas, parquetMetas)
+	// Build planner with optional time window (offsets zero => no filtering).
+	p := convert.NewPlanner(time.Now().Add(-opts.gracePeriod), opts.maxDays, convert.WithTimeWindow(minTimeOffset, maxTimeOffset))
+
+	plan := p.Plan(tsdbMetas, parquetMetas)
 	if len(plan.Steps) == 0 {
 		if !opts.wait {
 			log.Info("nothing to do and --convert.wait is false, exiting.")
@@ -263,6 +270,7 @@ func advanceConversion(
 		stepBlocks, prevBlocks []convert.Convertible
 		err                    error
 	)
+
 	// Process each step (day) one by one, keeping blocks shared between steps on disk.
 	for _, step := range plan.Steps {
 		// Close blocks that were open in the previous step but are no longer needed.
