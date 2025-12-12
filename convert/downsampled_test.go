@@ -178,7 +178,8 @@ func TestReadingDownsampledWithShardedIndexRowReader(t *testing.T) {
 		downsampleResolution: utildownsample.Resolution5m,
 	}
 
-	readers, err := shardedIndexRowReader(ctx, mint, maxt, []Convertible{downsampledBlock}, cfg)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	readers, err := shardedIndexRowReader(ctx, mint, maxt, []Convertible{downsampledBlock}, logger, cfg)
 	if err != nil {
 		t.Fatalf("failed to create sharded index row reader: %v", err)
 	}
