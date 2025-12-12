@@ -189,7 +189,7 @@ func ConvertTSDBBlock(
 	start, end := day.MinT(), day.MaxT()
 	name := schema.BlockNameForDay(day, externalLabelValue)
 
-	shardedRowReaders, err := shardedIndexRowReader(ctx, start, end, blks, *cfg)
+	shardedRowReaders, err := shardedIndexRowReader(ctx, start, end, blks, logger, *cfg)
 	if err != nil {
 		return 0, fmt.Errorf("failed to create sharded TSDB row readers: %w", err)
 	}
@@ -276,6 +276,7 @@ func shardedIndexRowReader(
 	ctx context.Context,
 	mint, maxt int64,
 	blocks []Convertible,
+	logger *slog.Logger,
 	opts convertOpts,
 ) ([]*indexRowReader, error) {
 	// Blocks can have multiple entries with the same of ULID in the case of head blocks;
@@ -435,6 +436,8 @@ func shardedIndexRowReader(
 			counterColumn: columnIDForKnownColumn(s, schema.CounterColumn),
 
 			downsampledResolution: opts.downsampleResolution,
+
+			logger: logger,
 		}
 	}
 	ok = true

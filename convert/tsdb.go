@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 
 	"github.com/parquet-go/parquet-go"
@@ -53,6 +54,8 @@ type indexRowReader struct {
 	counterColumn int
 
 	downsampledResolution utildownsample.Resolution
+
+	logger *slog.Logger
 }
 
 var _ parquet.RowReader = &indexRowReader{}
@@ -78,8 +81,10 @@ func (rr *indexRowReader) Schema() *parquet.Schema {
 
 func (rr *indexRowReader) ReadRows(buf []parquet.Row) (int, error) {
 	if rr.downsampledResolution != utildownsample.ResolutionRaw {
+		rr.logger.Debug("reading downsampled rows", slog.Int("num_rows", len(buf)), slog.String("resolution", rr.downsampledResolution.String()))
 		return rr.readDownsampledRows(buf)
 	}
+	rr.logger.Debug("reading raw rows", slog.Int("num_rows", len(buf)))
 	return rr.readNonDownsampledRows(buf)
 }
 
