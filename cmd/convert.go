@@ -305,7 +305,7 @@ func advanceConversion(
 			convert.WriteConcurrency(opts.writeConcurrency),
 			convert.ChunkBufferPool(parquet.NewFileBufferPool(bufferDir, "chunkbuf-*")),
 		}
-		if _, err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, log, convOpts...); err != nil {
+		if err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, convOpts...); err != nil {
 			closeBlocks(log, stepBlocks...)
 			return fmt.Errorf("unable to convert blocks for date %q: %s", step.Date, err)
 		}

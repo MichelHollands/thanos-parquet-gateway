@@ -11,8 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
-	"log/slog"
+	"math"
 	"slices"
 	"strings"
 
@@ -32,7 +31,6 @@ import (
 	"github.com/thanos-io/objstore"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/thanos-io/thanos-parquet-gateway/internal/encoding"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 	"github.com/thanos-io/thanos-parquet-gateway/proto/metapb"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
@@ -159,9 +157,8 @@ func ConvertTSDBBlock(
 	bkt objstore.Bucket,
 	day util.Date,
 	blks []Convertible,
-	logger *slog.Logger,
 	opts ...ConvertOption,
-) (int, error) {
+) (rerr error) {
 	cfg := &convertOpts{
 		rowGroupSize:        1_000_000,
 		numRowGroups:        6,
@@ -182,14 +179,13 @@ func ConvertTSDBBlock(
 
 	shardedRowReaders, err := shardedIndexRowReader(ctx, start, end, blks, *cfg)
 	if err != nil {
-		return 0, fmt.Errorf("failed to create sharded TSDB row readers: %w", err)
+		return fmt.Errorf("failed to create sharded TSDB row readers: %w", err)
 	}
 	defer func() {
 		for _, rr := range shardedRowReaders {
-			_ = rr.Close()
+			defer errcapture.Do(&rerr, rr.Close, "index row reader close")
 		}
 	}()
-	logger.Info("starting parallel block conversion", "shards", len(shardedRowReaders), "write_concurrency", cfg.writeConcurrency)
 	errGroup := &errgroup.Group{}
 	errGroup.SetLimit(cfg.writeConcurrency)
 	for shard, rr := range shardedRowReaders {
@@ -220,13 +216,13 @@ func ConvertTSDBBlock(
 
 	err = errGroup.Wait()
 	if err != nil {
-		return 0, fmt.Errorf("failed to convert shards in parallel: %w", err)
+		return fmt.Errorf("failed to convert shards in parallel: %w", err)
 	}
 	if err := writeMetaFile(ctx, start, end, name, int64(len(shardedRowReaders)), bkt); err != nil {
-		return 0, fmt.Errorf("failed to write meta file: %w", err)
+		return fmt.Errorf("failed to write meta file: %w", err)
 	}
 	lastSuccessfulConvertTime.SetToCurrentTime()
-	return len(shardedRowReaders), nil
+	return nil
 }
 
 type blockIndexReader struct {
@@ -267,14 +263,15 @@ func shardedIndexRowReader(
 	mint, maxt int64,
 	blocks []Convertible,
 	opts convertOpts,
-) ([]*indexRowReader, error) {
+) (reader []*indexRowReader, rerr error) {
 	// Blocks can have multiple entries with the same of ULID in the case of head blocks;
 	// track all blocks by their index in the input slice rather than assuming unique ULIDs.
 	indexReaders := make([]blockIndexReader, len(blocks))
 	// Simpler to track and close these readers separate from those used by shard conversion reader/writers.
+
 	defer func() {
 		for _, indexReader := range indexReaders {
-			_ = indexReader.reader.Close()
+			errcapture.Do(&rerr, indexReader.reader.Close, "index row reader close")
 		}
 	}()
 	for i, blk := range blocks {
@@ -302,11 +299,10 @@ func shardedIndexRowReader(
 
 	// We close everything if any errors or panic occur
 	allClosers := make([]io.Closer, 0, len(blocks)*3)
-	ok := false
 	defer func() {
-		if !ok {
+		if rerr != nil {
 			for _, closer := range allClosers {
-				_ = closer.Close()
+				errcapture.Do(&rerr, closer.Close, "closer close")
 			}
 		}
 	}()
@@ -386,7 +382,6 @@ func shardedIndexRowReader(
 			labelHashColumn:  columnIDForKnownColumn(s, schema.LabelHashColumn),
 		}
 	}
-	ok = true
 	return shardIndexRowReader, nil
 }
 
@@ -444,47 +439,42 @@ func shardSeries(
 	// Divide rows evenly across shards to avoid one small shard at the end;
 	// Use (a + b - 1) / b equivalence to math.Ceil(a / b)
 	// so integer division does not cut off the remainder series and to avoid floating point issues.
-	totalShards := (uniqueSeriesCount + (opts.numRowGroups * opts.rowGroupSize) - 1) / (opts.numRowGroups * opts.rowGroupSize)
-	rowsPerShard := (uniqueSeriesCount + totalShards - 1) / totalShards
+	targetTotalShards := (uniqueSeriesCount + (opts.numRowGroups * opts.rowGroupSize) - 1) / (opts.numRowGroups * opts.rowGroupSize)
+	rowsPerShard := (uniqueSeriesCount + targetTotalShards - 1) / targetTotalShards
 
 	// For each shard index i, shardSeries[i] is a map of blockIdx -> []series.
-	shardSeries := make([]map[int][]blockSeries, totalShards)
-	for i := range shardSeries {
-		shardSeries[i] = make(map[int][]blockSeries)
-	}
+	shardSeries := make([]map[int][]blockSeries, 1, targetTotalShards)
+	shardSeries[0] = make(map[int][]blockSeries)
 
-	shardIdx, allSeriesIdx := 0, 0
-	for shardIdx < totalShards {
-		seriesToShard := allSeries[allSeriesIdx:]
-
-		i, uniqueCount := 0, 0
-		matchLabels := labels.Labels{}
-		for i < len(seriesToShard) {
-			current := seriesToShard[i]
-			if labels.Compare(current.labels, matchLabels) != 0 {
-				// New unique series
-
-				if uniqueCount >= rowsPerShard {
-					// Stop before adding current series if it would exceed the unique series count for the shard.
-					// Do not increment, we will start the next shard with this series.
-					break
-				}
-
-				// Unique series limit is not hit yet for the shard; add the series.
-				shardSeries[shardIdx][current.blockIdx] = append(shardSeries[shardIdx][current.blockIdx], current)
-				// Increment unique count, update labels to compare against, and move on to next series
-				uniqueCount++
-				matchLabels = current.labels
-				i++
-			} else {
-				// Same labelset as previous series, add it to the shard but do not increment unique count
-				shardSeries[shardIdx][current.blockIdx] = append(shardSeries[shardIdx][current.blockIdx], current)
-				// Move on to next series
-				i++
+	shardIdx, uniqueCount := 0, 0
+	matchLabels := labels.Labels{}
+	labelColumns := make(map[string]struct{})
+	for _, serie := range allSeries {
+		if labels.Compare(serie.labels, matchLabels) != 0 {
+			// New unique series
+			serie.labels.Range(func(label labels.Label) {
+				labelColumns[label.Name] = struct{}{}
+			})
+			if uniqueCount >= rowsPerShard || len(labelColumns)+schema.ChunkColumnsPerDay+1 >= math.MaxInt16 {
+				// Create a new shard if it would exceed the unique series count for the shard
+				// or if number of label columns exceed max allowed parquet schema.
+				// We will start the next shard with this series.
+				shardIdx++
+				shardSeries = append(shardSeries, make(map[int][]blockSeries))
+				labelColumns = make(map[string]struct{})
+				uniqueCount = 0
 			}
-			allSeriesIdx++
+
+			// Unique series limit is not hit yet for the shard; add the series.
+			shardSeries[shardIdx][serie.blockIdx] = append(shardSeries[shardIdx][serie.blockIdx], serie)
+			// Increment unique count, update labels to compare against, and move on to next series
+			uniqueCount++
+			matchLabels = serie.labels
+		} else {
+			// Same labelset as previous series, add it to the shard but do not increment unique count
+			shardSeries[shardIdx][serie.blockIdx] = append(shardSeries[shardIdx][serie.blockIdx], serie)
+			// Move on to next series
 		}
-		shardIdx++
 	}
 
 	return uniqueSeriesCount, shardSeries, nil
@@ -601,86 +591,6 @@ func (c *converter) convert(ctx context.Context) error {
 	if _, err := c.convertShard(ctx); err != nil {
 		return fmt.Errorf("unable to convert shards: %w", err)
 	}
-	if err := c.optimizeShard(ctx); err != nil {
-		return fmt.Errorf("unable to optimize shards: %w", err)
-	}
-	return nil
-}
-
-// Since we have to compute the schema from the whole TSDB Block it is highly likely that the
-// labels parquet file we wrote just now contains many empty columns - we project them away again
-func (c *converter) optimizeShard(ctx context.Context) (rerr error) {
-	rc, err := c.bkt.Get(ctx, schema.LabelsPfileNameForShard(c.name, c.shard))
-	if err != nil {
-		return fmt.Errorf("unable to fetch labels parquet file: %w", err)
-	}
-	defer errcapture.Do(&rerr, rc.Close, "labels parquet file close")
-
-	rbuf := bytes.NewBuffer(nil)
-	if _, err := io.Copy(rbuf, rc); err != nil {
-		return fmt.Errorf("unable to copy labels parquet file: %w", err)
-	}
-
-	pf, err := parquet.OpenFile(bytes.NewReader(rbuf.Bytes()), int64(rbuf.Len()))
-	if err != nil {
-		return fmt.Errorf("unable to open labels parquet file: %w", err)
-	}
-
-	s := pf.Schema()
-	ns := schema.WithCompression(schema.RemoveNullColumns(pf))
-
-	buf := bytes.NewBuffer(nil)
-	w := parquet.NewGenericWriter[any](buf, append(c.labelWriterOptions(), ns)...)
-
-	rb := parquet.NewRowBuilder(ns)
-	rowBuf := make([]parquet.Row, 128)
-	colIdxSlice := make([]int, 0)
-	labelIndexColumn := columnIDForKnownColumn(ns, schema.LabelIndexColumn)
-
-	for _, rg := range pf.RowGroups() {
-		rows := rg.Rows()
-		defer errcapture.Do(&rerr, rows.Close, "labels parquet file row group close")
-
-		for {
-			n, err := rows.ReadRows(rowBuf)
-			if err != nil && !errors.Is(err, io.EOF) {
-				return fmt.Errorf("unable to read rows: %w", err)
-			}
-
-			for i, row := range rowBuf[:n] {
-				rb.Reset()
-				colIdxSlice = colIdxSlice[:0]
-				for j, v := range row {
-					if !v.IsNull() {
-						if lc, ok := ns.Lookup(s.Columns()[j]...); ok && lc.ColumnIndex != labelIndexColumn {
-							colIdxSlice = append(colIdxSlice, lc.ColumnIndex)
-							rb.Add(lc.ColumnIndex, v)
-						}
-					}
-				}
-				rb.Add(labelIndexColumn, parquet.ValueOf(encoding.EncodeLabelColumnIndex(colIdxSlice)))
-				rowBuf[i] = rb.AppendRow(rowBuf[i][:0])
-			}
-
-			if m, err := w.WriteRows(rowBuf[:n]); err != nil {
-				return fmt.Errorf("unable to write transformed rows: %w", err)
-			} else if m != n {
-				return fmt.Errorf("unable to write rows: %d != %d", n, m)
-			}
-
-			if errors.Is(err, io.EOF) {
-				break
-			}
-		}
-	}
-
-	if err := w.Close(); err != nil {
-		return fmt.Errorf("unable to close writer: %w", err)
-	}
-	if err := c.bkt.Upload(ctx, schema.LabelsPfileNameForShard(c.name, c.shard), buf); err != nil {
-		return fmt.Errorf("unable to override optimized labels parquet file: %w", err)
-	}
-
 	return nil
 }
 
