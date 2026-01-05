@@ -72,7 +72,7 @@ type convertOpts struct {
 	chunkPageBufferSize int
 	writeConcurrency    int
 
-	downsampleResolution downsample.Resolution
+	resolution downsample.Resolution
 }
 
 func (cfg convertOpts) buildBloomfilterColumns() []parquet.BloomFilterColumn {
@@ -156,9 +156,9 @@ func WriteConcurrency(c int) ConvertOption {
 	}
 }
 
-func Downsampled(b downsample.Resolution) ConvertOption {
+func Resolution(b downsample.Resolution) ConvertOption {
 	return func(opts *convertOpts) {
-		opts.downsampleResolution = b
+		opts.resolution = b
 	}
 }
 
@@ -198,7 +198,9 @@ func ConvertTSDBBlock(
 			_ = rr.Close()
 		}
 	}()
-	logger.Info("starting parallel block conversion", "shards", len(shardedRowReaders), "write_concurrency", cfg.writeConcurrency)
+
+	logger.Info("Starting parallel block conversion", "shards", len(shardedRowReaders), "write_concurrency", cfg.writeConcurrency)
+
 	errGroup := &errgroup.Group{}
 	errGroup.SetLimit(cfg.writeConcurrency)
 	for shard, rr := range shardedRowReaders {
@@ -231,7 +233,7 @@ func ConvertTSDBBlock(
 	if err != nil {
 		return 0, fmt.Errorf("failed to convert shards in parallel: %w", err)
 	}
-	if err := writeMetaFile(ctx, start, end, name, int64(len(shardedRowReaders)), bkt, cfg.downsampleResolution); err != nil {
+	if err := writeMetaFile(ctx, start, end, name, int64(len(shardedRowReaders)), bkt, cfg.resolution); err != nil {
 		return 0, fmt.Errorf("failed to write meta file: %w", err)
 	}
 	lastSuccessfulConvertTime.SetToCurrentTime()
@@ -288,6 +290,7 @@ func shardedIndexRowReader(
 			_ = indexReader.reader.Close()
 		}
 	}()
+	logger.Info("Creating index row readers", slog.Int("block count", len(blocks)))
 	for i, blk := range blocks {
 		indexReader, err := blk.Index()
 		if err != nil {
@@ -308,6 +311,7 @@ func shardedIndexRowReader(
 	if uniqueSeriesCount == 0 {
 		return nil, fmt.Errorf("no series found in the specified time range: %w", err)
 	}
+	logger.Info("Sharding series", slog.Int("unique_series_count", uniqueSeriesCount), slog.Int("num_shards", len(shardedSeries)))
 
 	shardIndexRowReader := make([]*indexRowReader, len(shardedSeries))
 
@@ -335,7 +339,7 @@ func shardedIndexRowReader(
 		// For each block with series in the shard,
 		// init readers and postings list required to create a tsdb.blockChunkSeriesSet;
 		// series sets from all blocks for the shard will be merged by mergeChunkSeriesSet.
-		for _, blockSeries := range shardSeries {
+		for blockIdx, blockSeries := range shardSeries {
 			blk := blocks[blockSeries[0].blockIdx]
 			// Init all readers for block & add to closers
 
@@ -370,7 +374,7 @@ func shardedIndexRowReader(
 				})
 			}
 			var seriesSet storage.ChunkSeriesSet
-			if opts.downsampleResolution != downsample.ResolutionRaw {
+			if opts.resolution != downsample.ResolutionRaw {
 				compareFunc := func(a, b labels.Labels) int {
 					for _, lb := range opts.sortLabels {
 						if c := strings.Compare(a.Get(lb), b.Get(lb)); c != 0 {
@@ -380,13 +384,16 @@ func shardedIndexRowReader(
 					return labels.Compare(a, b)
 				}
 
-				seriesSet, err = buildDownsampledSeriesSet(ctx, indexr, chunkr, tombsr, mint, maxt, compareFunc)
+				seriesSet, err = buildDownsampledSeriesSet(ctx, indexr, chunkr, tombsr, mint, maxt, compareFunc, logger)
 				if err != nil {
+					logger.Error("Error building downsampled series set", slog.Int("shard", shardIdx), slog.Int("block index", blockIdx), slog.String("err", err.Error()))
 					return nil, fmt.Errorf("unable to build downsampled series set: %w", err)
 				}
+				logger.Info("Built downsampled series set", slog.Int("shard", shardIdx), slog.Int("block index", blockIdx))
 			} else {
 				postings := index.NewListPostings(refs)
 				seriesSet = tsdb.NewBlockChunkSeriesSet(blk.Meta().ULID, indexr, chunkr, tombsr, postings, mint, maxt, false)
+				logger.Info("Built chunk series set", slog.Int("shard", shardIdx), slog.Int("block index", blockIdx))
 			}
 
 			seriesSets = append(seriesSets, seriesSet)
@@ -396,19 +403,23 @@ func shardedIndexRowReader(
 			seriesSets, compareBySortedLabelsFunc(opts.sortLabels), storage.NewCompactingChunkSeriesMerger(storage.ChainedSeriesMerge),
 		)
 
+		logger.Info("Labels for shard", slog.Int("shard", shardIdx), slog.Int("label_count", len(lbls)))
+
 		slices.Sort(lbls)
 
 		var s *parquet.Schema
 		var chunksProjection schema.Projection
 		var labelsProjection schema.Projection
-		if opts.downsampleResolution != downsample.ResolutionRaw {
+		if opts.resolution != downsample.ResolutionRaw {
 			s = schema.BuildDownsampledSchemaFromLabels(slices.Compact(lbls))
 			chunksProjection = schema.DownsampledChunkProjection
 			labelsProjection = schema.DownsampledLabelsProjection
+			logger.Info("Built downsampled schema", slog.String("schema", s.String()))
 		} else {
 			s = schema.BuildSchemaFromLabels(slices.Compact(lbls))
 			chunksProjection = schema.ChunkProjection
 			labelsProjection = schema.LabelsProjection
+			logger.Info("Built schema", slog.String("schema", s.String()))
 		}
 
 		shardIndexRowReader[shardIdx] = &indexRowReader{
@@ -435,7 +446,7 @@ func shardedIndexRowReader(
 			maxColumn:     columnIDForKnownColumn(s, schema.MaxColumn),
 			counterColumn: columnIDForKnownColumn(s, schema.CounterColumn),
 
-			downsampledResolution: opts.downsampleResolution,
+			downsampledResolution: opts.resolution,
 
 			logger: logger,
 		}
@@ -663,6 +674,7 @@ func (c *converter) convert(ctx context.Context) error {
 // Since we have to compute the schema from the whole TSDB Block it is highly likely that the
 // labels parquet file we wrote just now contains many empty columns - we project them away again
 func (c *converter) optimizeShard(ctx context.Context) (rerr error) {
+	c.rr.logger.Info("Optimizing shard", slog.Int("shard", c.shard))
 	rc, err := c.bkt.Get(ctx, schema.LabelsPfileNameForShard(c.name, c.shard, c.rr.downsampledResolution))
 	if err != nil {
 		return fmt.Errorf("unable to fetch labels parquet file: %w", err)
@@ -738,10 +750,11 @@ func (c *converter) optimizeShard(ctx context.Context) (rerr error) {
 }
 
 func (c *converter) convertShard(ctx context.Context) (_ bool, rerr error) {
+	c.rr.logger.Info("Converting shard", slog.Int("shard", c.shard))
 	s := c.rr.Schema()
 	p := parquet.KeyValueMetadata("resolution", c.rr.downsampledResolution.String())
 
-	w, err := newSplitFileWriter(ctx, c.bkt, s, map[string]writerConfig{
+	w, err := newSplitFileWriter(ctx, c.rr.logger, c.bkt, s, map[string]writerConfig{
 		schema.LabelsPfileNameForShard(c.name, c.shard, c.rr.downsampledResolution): {
 			s:    schema.WithCompression(c.rr.labelsProjection(s)),
 			opts: append(c.labelWriterOptions(), p),
@@ -754,14 +767,17 @@ func (c *converter) convertShard(ctx context.Context) (_ bool, rerr error) {
 	)
 
 	if err != nil {
+		c.rr.logger.Error("Error building multifile writer", slog.Int("shard", c.shard), slog.String("err", err.Error()))
 		return false, fmt.Errorf("unable to build multifile writer: %w", err)
 	}
 	defer errcapture.Do(&rerr, w.Close, "multifile writer close")
 
-	_, err = parquet.CopyRows(w, newBufferedReader(ctx, c.rr))
+	rowsWritten, err := parquet.CopyRows(w, newBufferedReader(ctx, c.rr))
 	if err != nil {
+		c.rr.logger.Error("Error copying rows to writer", slog.Int("shard", c.shard), slog.String("err", err.Error()))
 		return false, fmt.Errorf("unable to copy rows to writer: %w", err)
 	}
+	c.rr.logger.Info("Finished converting shard", slog.Int("shard", c.shard), slog.Int64("rows_written", rowsWritten))
 
 	return true, nil
 }
@@ -775,6 +791,7 @@ type fileWriter struct {
 type splitPipeFileWriter struct {
 	fileWriters map[string]*fileWriter
 	g           *errgroup.Group
+	logger      *slog.Logger
 }
 
 type writerConfig struct {
@@ -782,7 +799,7 @@ type writerConfig struct {
 	opts []parquet.WriterOption
 }
 
-func newSplitFileWriter(ctx context.Context, bkt objstore.Bucket, inSchema *parquet.Schema, files map[string]writerConfig) (*splitPipeFileWriter, error) {
+func newSplitFileWriter(ctx context.Context, logger *slog.Logger, bkt objstore.Bucket, inSchema *parquet.Schema, files map[string]writerConfig) (*splitPipeFileWriter, error) {
 	fileWriters := make(map[string]*fileWriter)
 	g, ctx := errgroup.WithContext(ctx)
 	for file, cfg := range files {
@@ -808,6 +825,7 @@ func newSplitFileWriter(ctx context.Context, bkt objstore.Bucket, inSchema *parq
 	return &splitPipeFileWriter{
 		fileWriters: fileWriters,
 		g:           g,
+		logger:      logger,
 	}, nil
 
 }
@@ -820,10 +838,20 @@ func (s *splitPipeFileWriter) WriteRows(rows []parquet.Row) (int, error) {
 			for i, row := range rows {
 				rr[i] = row.Clone()
 			}
-			_, err := writer.conv.Convert(rr)
+			converted, err := writer.conv.Convert(rr)
 			if err != nil {
 				return fmt.Errorf("unable to convert rows: %w", err)
 			}
+
+			if s.logger != nil {
+				if converted != len(rows) {
+					s.logger.Error("Row conversion count mismatch", slog.Int("expected", len(rows)), slog.Int("converted", converted))
+				} else {
+					s.logger.Info("Row conversion count correct", slog.Int("expected", len(rows)), slog.Int("converted", converted))
+
+				}
+			}
+
 			n, err := writer.pw.WriteRows(rr)
 			if err != nil {
 				return fmt.Errorf("unable to write rows: %w", err)

@@ -7,6 +7,7 @@ package convert
 import (
 	"encoding/binary"
 	"fmt"
+	"log/slog"
 	"math"
 	"sort"
 	"time"
@@ -84,7 +85,7 @@ func expandXorChunkIterator(it chunkenc.Iterator, buf *[]sample) error {
 type aggregateBytes [5][]byte
 
 // Returns collected downsampled chunks: count, sum, min, max, counter.
-func collectDownsampledChunks(it chunks.Iterator) (aggregateBytes, error) {
+func collectDownsampledChunks(it chunks.Iterator, logger *slog.Logger) (aggregateBytes, error) {
 	var (
 		temp [5][]sample
 	)
@@ -95,6 +96,9 @@ func collectDownsampledChunks(it chunks.Iterator) (aggregateBytes, error) {
 	}
 	if err := it.Err(); err != nil {
 		return res, fmt.Errorf("unable to iterate chunks: %w", err)
+	}
+	if len(chunks) != 0 {
+		logger.Debug("collecting downsampled chunks", slog.Int("num_chunks", len(chunks)))
 	}
 	// NOTE: we need to sort chunks here as they come from different blocks that we merged.
 	// Prometheus does not guarantee that they are sorted. We have to sort them either here or
@@ -145,6 +149,5 @@ func collectDownsampledChunks(it chunks.Iterator) (aggregateBytes, error) {
 		}
 		res[aggrType] = bts
 	}
-
 	return res, nil
 }

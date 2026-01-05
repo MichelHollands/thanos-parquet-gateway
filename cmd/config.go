@@ -313,7 +313,7 @@ type tsdbDiscoveryOpts struct {
 	minTimeOffset time.Duration
 	maxTimeOffset time.Duration
 
-	useDownsampledBlocks bool
+	resolution downsample.Resolution
 }
 
 func setupTSDBDiscovery(ctx context.Context, g *run.Group, log *slog.Logger, bkt objstore.Bucket, opts tsdbDiscoveryOpts) (*locate.TSDBDiscoverer, error) {
@@ -322,7 +322,7 @@ func setupTSDBDiscovery(ctx context.Context, g *run.Group, log *slog.Logger, bkt
 		locate.TSDBMetaConcurrency(opts.discoveryConcurrency),
 		locate.TSDBMinBlockAge(opts.discoveryMinBlockAge),
 		locate.TSDBMatchExternalLabels(opts.externalLabelMatchers...),
-		locate.TSDBUseDownsampledBlocks(opts.useDownsampledBlocks),
+		locate.TSDBUseResolution(opts.resolution),
 	)
 
 	log.Info("Running initial tsdb discovery")

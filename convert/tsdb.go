@@ -81,7 +81,7 @@ func (rr *indexRowReader) Schema() *parquet.Schema {
 
 func (rr *indexRowReader) ReadRows(buf []parquet.Row) (int, error) {
 	if rr.downsampledResolution != utildownsample.ResolutionRaw {
-		rr.logger.Debug("reading downsampled rows", slog.Int("num_rows", len(buf)), slog.String("resolution", rr.downsampledResolution.String()))
+		// rr.logger.Debug("reading downsampled rows", slog.Int("num_rows", len(buf)), slog.String("resolution", rr.downsampledResolution.String()))
 		return rr.readDownsampledRows(buf)
 	}
 	rr.logger.Debug("reading raw rows", slog.Int("num_rows", len(buf)))
@@ -122,7 +122,7 @@ func (rr *indexRowReader) readDownsampledRows(buf []parquet.Row) (int, error) {
 			chunkSeriesC <- promise
 
 			go func() {
-				res, err := collectDownsampledChunks(it)
+				res, err := collectDownsampledChunks(it, rr.logger)
 				promise.c <- chunkAggregatesOrError{res: res, err: err}
 				close(promise.c)
 			}()
@@ -146,9 +146,13 @@ func (rr *indexRowReader) readDownsampledRows(buf []parquet.Row) (int, error) {
 
 		chkLbls.Range(func(l labels.Label) {
 			colName := schema.LabelNameToColumn(l.Name)
-			lc, _ := rr.schema.Lookup(colName)
+			lc, ok := rr.schema.Lookup(colName)
+			if !ok {
+				rr.logger.Error("column not found", slog.String("colName", colName), slog.String("labelName", l.Name))
+				return
+			}
 			rr.rowBuilder.Add(lc.ColumnIndex, parquet.ValueOf(l.Value))
-			colIdxSlice = append(colIdxSlice, lc.ColumnIndex-schema.ChunkColumnsPerDay)
+			colIdxSlice = append(colIdxSlice, lc.ColumnIndex-5)
 		})
 		rr.rowBuilder.Add(rr.labelIndexColumn, parquet.ValueOf(encoding.EncodeLabelColumnIndex(colIdxSlice)))
 		rr.rowBuilder.Add(rr.labelHashColumn, parquet.ValueOf(chkLbls.Hash()))
@@ -169,6 +173,7 @@ func (rr *indexRowReader) readDownsampledRows(buf []parquet.Row) (int, error) {
 	if j < len(buf) {
 		return i, io.EOF
 	}
+	rr.logger.Error("writtent row", slog.Int("number", i))
 	return i, rr.seriesSet.Err()
 }
 
@@ -342,7 +347,8 @@ func (c *concatChunkSeriesSet) Warnings() annotations.Annotations {
 	return nil
 }
 
-func buildDownsampledSeriesSet(ctx context.Context, indexr tsdb.IndexReader, chunkr tsdb.ChunkReader, tombsr tombstones.Reader, mint, maxt int64, sortFn func(a, b labels.Labels) int) (storage.ChunkSeriesSet, error) {
+func buildDownsampledSeriesSet(ctx context.Context, indexr tsdb.IndexReader, chunkr tsdb.ChunkReader, tombsr tombstones.Reader, mint, maxt int64, sortFn func(a, b labels.Labels) int, logger *slog.Logger) (storage.ChunkSeriesSet, error) {
+	logger.Info("Building downsampled series set")
 	postings := tsdb.AllSortedPostings(ctx, indexr)
 	lb := labels.NewScratchBuilder(16)
 	series := make([]storage.ChunkSeries, 0, 1024)
@@ -417,6 +423,8 @@ func buildDownsampledSeriesSet(ctx context.Context, indexr tsdb.IndexReader, chu
 	if err := postings.Err(); err != nil {
 		return nil, fmt.Errorf("postings error: %w", err)
 	}
+	logger.Info("Built downsampled series set", slog.Int("num_series", len(series)))
 	slices.SortFunc(series, func(a, b storage.ChunkSeries) int { return sortFn(a.Labels(), b.Labels()) })
+	logger.Info("Sorted downsampled series set", slog.Int("num_series", len(series)))
 	return newConcatChunkSeriesSet(series...), nil
 }

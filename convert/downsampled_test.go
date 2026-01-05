@@ -165,17 +165,17 @@ func TestReadingDownsampledWithShardedIndexRowReader(t *testing.T) {
 	maxt := downsampledBlock.MaxTime()
 
 	cfg := convertOpts{
-		rowGroupSize:         1_000_000,
-		numRowGroups:         6,
-		sortingColumns:       [][]string{{schema.LabelNameToColumn(labels.MetricName)}},
-		bloomfilterColumns:   [][]string{{schema.LabelNameToColumn(labels.MetricName)}},
-		labelBufferPool:      parquet.NewBufferPool(),
-		chunkbufferPool:      parquet.NewBufferPool(),
-		encodingConcurrency:  1,
-		labelPageBufferSize:  int(256 * units.KiB),
-		chunkPageBufferSize:  int(2 * units.MiB),
-		writeConcurrency:     1,
-		downsampleResolution: utildownsample.Resolution5m,
+		rowGroupSize:        1_000_000,
+		numRowGroups:        6,
+		sortingColumns:      [][]string{{schema.LabelNameToColumn(labels.MetricName)}},
+		bloomfilterColumns:  [][]string{{schema.LabelNameToColumn(labels.MetricName)}},
+		labelBufferPool:     parquet.NewBufferPool(),
+		chunkbufferPool:     parquet.NewBufferPool(),
+		encodingConcurrency: 1,
+		labelPageBufferSize: int(256 * units.KiB),
+		chunkPageBufferSize: int(2 * units.MiB),
+		writeConcurrency:    1,
+		resolution:          utildownsample.Resolution5m,
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -373,7 +373,7 @@ func TestConversionOfDownsampled(t *testing.T) {
 		RowGroupSize(250),
 		RowGroupCount(2),
 		LabelPageBufferSize(units.KiB), // results in 2 pages
-		Downsampled(utildownsample.Resolution5m),
+		Resolution(utildownsample.Resolution5m),
 	}
 	if _, err := ConvertTSDBBlock(t.Context(), "", bkt, startTime, []Convertible{downsampledBlock}, logger, opts...); err != nil {
 		t.Fatalf("unable to convert tsdb block: %s", err)
@@ -482,7 +482,7 @@ func TestConversionOfLocalDownsampledBlock(t *testing.T) {
 		t.Fatalf("expected downsampled resolution %d, got %d",
 			downsample.ResLevel1, downsampledMeta.Thanos.Downsample.Resolution)
 	}
-	t.Logf("Successfully created downsampled block with resolution: %d", downsampledMeta.Thanos.Downsample.Resolution)
+	t.Logf("Successfully read downsampled block with resolution: %d", downsampledMeta.Thanos.Downsample.Resolution)
 
 	defer func() {
 		if err := downsampledBlock.Close(); err != nil {
@@ -495,7 +495,7 @@ func TestConversionOfLocalDownsampledBlock(t *testing.T) {
 		RowGroupSize(250),
 		RowGroupCount(2),
 		LabelPageBufferSize(units.KiB), // results in 2 pages
-		Downsampled(utildownsample.Resolution5m),
+		Resolution(utildownsample.Resolution5m),
 	}
 	if _, err := ConvertTSDBBlock(t.Context(), "", bkt, startTime, []Convertible{downsampledBlock}, logger, opts...); err != nil {
 		t.Fatalf("unable to convert tsdb block: %s", err)
@@ -569,7 +569,9 @@ func checkValuesChunkFile(t *testing.T, name string, cf *parquet.File) {
 					count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrMin))
 				case schema.SumColumn:
 					count = len(convertSamples(t, columnValues[0].ByteArray(), downsample.AggrSum))
-				case schema.LabelHashColumn, schema.LabelIndexColumn, schema.LabelColumnPrefix:
+				case schema.LabelHashColumn:
+					count = 1
+				case schema.LabelIndexColumn, schema.LabelColumnPrefix:
 					skip = true
 				default:
 					t.Fatalf("unexpected column %s", colName)
@@ -708,7 +710,7 @@ func testConvertingMultipleDownsampledBlocksHelper(t *testing.T, resolution util
 			RowGroupSize(250),
 			RowGroupCount(2),
 			LabelPageBufferSize(units.KiB), // results in 2 pages
-			Downsampled(resolution),
+			Resolution(resolution),
 		}
 		if _, err := ConvertTSDBBlock(t.Context(), "", bkt, date, downsampledBlocks, logger, opts...); err != nil {
 			t.Fatalf("unable to convert tsdb block: %s", err)

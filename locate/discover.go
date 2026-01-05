@@ -21,8 +21,8 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/thanos-io/objstore"
 	"github.com/thanos-io/thanos/pkg/block/metadata"
-	"github.com/thanos-io/thanos/pkg/compact/downsample"
 
+	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	utildownsample "github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/proto/metapb"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
@@ -218,7 +218,7 @@ type tsdbDiscoveryConfig struct {
 
 	externalLabelMatchers []*labels.Matcher
 	minBlockAge           time.Duration
-	useDownsampledBlocks  bool
+	resolution            utildownsample.Resolution
 }
 
 type TSDBDiscoveryOption func(*tsdbDiscoveryConfig)
@@ -241,9 +241,9 @@ func TSDBMinBlockAge(d time.Duration) TSDBDiscoveryOption {
 	}
 }
 
-// TSDBUseDownsampledBlocks controls whether downsampled blocks are discovered.
-func TSDBUseDownsampledBlocks(b bool) TSDBDiscoveryOption {
-	return func(cfg *tsdbDiscoveryConfig) { cfg.useDownsampledBlocks = b }
+// TSDBUseResolution controls whether downsampled blocks are discovered.
+func TSDBUseResolution(r utildownsample.Resolution) TSDBDiscoveryOption {
+	return func(cfg *tsdbDiscoveryConfig) { cfg.resolution = r }
 }
 
 type TSDBDiscoverer struct {
@@ -254,7 +254,7 @@ type TSDBDiscoverer struct {
 
 	externalLabelMatchers []*labels.Matcher
 	minBlockAge           time.Duration
-	useDownsampledBlocks  bool
+	resolution            utildownsample.Resolution
 
 	concurrency int
 }
@@ -272,7 +272,7 @@ func NewTSDBDiscoverer(bkt objstore.Bucket, opts ...TSDBDiscoveryOption) *TSDBDi
 		concurrency:           cfg.concurrency,
 		externalLabelMatchers: cfg.externalLabelMatchers,
 		minBlockAge:           cfg.minBlockAge,
-		useDownsampledBlocks:  cfg.useDownsampledBlocks,
+		resolution:            cfg.resolution,
 	}
 }
 
@@ -384,16 +384,10 @@ func (s *TSDBDiscoverer) Discover(ctx context.Context) error {
 		return false
 	})
 
-	// filter for metas that are not downsampled
-	if s.useDownsampledBlocks {
-		maps.DeleteFunc(nm, func(_ string, v metadata.Meta) bool {
-			return v.Thanos.Downsample.Resolution == downsample.ResLevel0
-		})
-	} else {
-		maps.DeleteFunc(nm, func(_ string, v metadata.Meta) bool {
-			return v.Thanos.Downsample.Resolution != downsample.ResLevel0
-		})
-	}
+	// filter for metas that are not of the correct resolution
+	maps.DeleteFunc(nm, func(_ string, v metadata.Meta) bool {
+		return downsample.Resolution(v.Thanos.Downsample.Resolution) != s.resolution
+	})
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

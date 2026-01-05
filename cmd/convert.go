@@ -128,7 +128,7 @@ func (opts *tsdbDiscoveryOpts) registerConvertTSDBFlags(cmd *kingpin.CmdClause) 
 	cmd.Flag("tsdb.discovery.interval", "interval to discover blocks").Default("30m").DurationVar(&opts.discoveryInterval)
 	cmd.Flag("tsdb.discovery.concurrency", "concurrency for loading metadata").Default("1").IntVar(&opts.discoveryConcurrency)
 	cmd.Flag("tsdb.discovery.min-block-age", "blocks that have metrics that are younger then this won't be loaded").Default("0s").DurationVar(&opts.discoveryMinBlockAge)
-	cmd.Flag("tsdb.discovery.use-downsampled", "if true, discover only downsampled (non raw) blocks").Default("false").BoolVar(&opts.useDownsampledBlocks)
+	downsample.ResolutionVar(cmd.Flag("tsdb.discovery.resolution", "the resolution of the blocks"), &opts.resolution)
 	MatchersVar(cmd.Flag("tsdb.discovery.select-external-labels", "only external labels matching this selector will be discovered").PlaceHolder("SELECTOR"), &opts.externalLabelMatchers)
 	cmd.Flag("tsdb.discovery.min-time", "relative start offset (e.g. -168h). By default conversion rounds to day start (00:00:00 UTC)").Default("0s").DurationVar(&opts.minTimeOffset)
 	cmd.Flag("tsdb.discovery.max-time", "relative end offset (e.g. -48h). By default conversion rounds to next day start (exclusive)").Default("0s").DurationVar(&opts.maxTimeOffset)
@@ -198,12 +198,13 @@ func registerConvertApp(app *kingpin.Application) (*kingpin.CmdClause, func(cont
 				if err := runutil.Retry(opts.conversion.retryInterval, iterCtx.Done(), func() error {
 					// Sync parquet files once here so we have the latest view
 					log.Info("Discovering parquet blocks before conversion")
-					if err := parquetDiscoverer.Discover(iterCtx, downsample.ResolutionRaw); err != nil {
+					if err := parquetDiscoverer.Discover(iterCtx, opts.tsdbDiscover.resolution); err != nil {
 						log.Error("Unable to discover parquet blocks", "error", err)
 						return err
 					}
 					log.Info("Converting next blocks", "sort_by", opts.conversion.sortLabels)
-					if err := advanceConversion(iterCtx, log, tsdbBkt, parquetBkt, tsdbDiscoverer, parquetDiscoverer, opts.conversion, opts.tsdbDiscover.minTimeOffset, opts.tsdbDiscover.maxTimeOffset, externalLabelValue); err != nil {
+
+					if err := advanceConversion(iterCtx, log, tsdbBkt, parquetBkt, tsdbDiscoverer, parquetDiscoverer, opts.conversion, opts.tsdbDiscover.minTimeOffset, opts.tsdbDiscover.maxTimeOffset, externalLabelValue, opts.tsdbDiscover.resolution); err != nil {
 						log.Error("Unable to convert blocks", "error", err)
 						return err
 					}
@@ -233,6 +234,7 @@ func advanceConversion(
 	minTimeOffset time.Duration,
 	maxTimeOffset time.Duration,
 	externalLabelValue string,
+	resolution downsample.Resolution,
 ) error {
 	blkDir := filepath.Join(opts.tempDir, ".blocks")
 	bufferDir := filepath.Join(opts.tempDir, ".buffers")
@@ -313,13 +315,14 @@ func advanceConversion(
 			convert.EncodingConcurrency(opts.encodingConcurrency),
 			convert.WriteConcurrency(opts.writeConcurrency),
 			convert.ChunkBufferPool(parquet.NewFileBufferPool(bufferDir, "chunkbuf-*")),
+			convert.Resolution(resolution),
 		}
-		if _, err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, log, convOpts...); err != nil {
+		shards, err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, log, convOpts...)
+		if err != nil {
 			closeBlocks(log, stepBlocks...)
 			return fmt.Errorf("unable to convert blocks for date %q: %s", step.Date, err)
 		}
-		log.Info("Conversion completed", slog.String("date", step.Date.String()))
-
+		log.Info("Conversion completed", slog.String("date", step.Date.String()), slog.Int("shards", shards))
 		prevBlocks = stepBlocks
 	}
 	log.Info("Plan completed")

@@ -4,6 +4,12 @@
 
 package downsample
 
+import (
+	"errors"
+
+	"gopkg.in/alecthomas/kingpin.v2"
+)
+
 type Resolution int64
 
 const (
@@ -11,6 +17,11 @@ const (
 	Resolution5m  Resolution = 5 * 60 * 1000  // 5 minutes in milliseconds
 	Resolution1h  Resolution = 60 * 60 * 1000 // 1 hour in milliseconds
 )
+
+func (r *Resolution) Set(value string) (err error) {
+	*r, err = ParseResolution(value)
+	return err
+}
 
 func (r Resolution) String() string {
 	switch r {
@@ -21,6 +32,23 @@ func (r Resolution) String() string {
 	case Resolution1h:
 		return "1h"
 	default:
-		return "unknown"
+		return "raw"
 	}
+}
+
+func ParseResolution(s string) (Resolution, error) {
+	switch s {
+	case "raw":
+		return ResolutionRaw, nil
+	case "5m":
+		return Resolution5m, nil
+	case "1h":
+		return Resolution1h, nil
+	default:
+		return 0, errors.New("unknown resolution")
+	}
+}
+
+func ResolutionVar(flags *kingpin.FlagClause, target *Resolution) {
+	flags.SetValue((*Resolution)(target))
 }
