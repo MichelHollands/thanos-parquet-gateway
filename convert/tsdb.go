@@ -158,6 +158,7 @@ func (rr *indexRowReader) readDownsampledRows(buf []parquet.Row) (int, error) {
 		rr.rowBuilder.Add(rr.labelHashColumn, parquet.ValueOf(chkLbls.Hash()))
 
 		if allAggregatesEmpty(res) {
+			rr.logger.Info("skipping rows because all aggregates are empty")
 			continue
 		}
 
@@ -173,7 +174,9 @@ func (rr *indexRowReader) readDownsampledRows(buf []parquet.Row) (int, error) {
 	if j < len(buf) {
 		return i, io.EOF
 	}
-	rr.logger.Error("writtent row", slog.Int("number", i))
+	if i > 0 {
+		rr.logger.Info("written rows", slog.Int("number", i))
+	}
 	return i, rr.seriesSet.Err()
 }
 
