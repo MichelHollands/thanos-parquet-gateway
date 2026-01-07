@@ -165,7 +165,7 @@ func registerConvertApp(app *kingpin.Application) (*kingpin.CmdClause, func(cont
 		if err != nil {
 			return fmt.Errorf("unable to setup tsdb discovery: %s", err)
 		}
-		parquetDiscoverer, err := setupDiscovery(ctx, &g, log, parquetBkt, opts.parquetDiscover)
+		parquetDiscoverer, err := setupDiscovery(ctx, &g, log, parquetBkt, opts.parquetDiscover, opts.tsdbDiscover.resolution)
 		if err != nil {
 			return fmt.Errorf("unable to setup parquet discovery: %s", err)
 		}

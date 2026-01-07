@@ -273,14 +273,14 @@ type discoveryOpts struct {
 	discoveryConcurrency int
 }
 
-func setupDiscovery(ctx context.Context, g *run.Group, log *slog.Logger, bkt objstore.Bucket, opts discoveryOpts) (*locate.Discoverer, error) {
+func setupDiscovery(ctx context.Context, g *run.Group, log *slog.Logger, bkt objstore.Bucket, opts discoveryOpts, resolution downsample.Resolution) (*locate.Discoverer, error) {
 	discoverer := locate.NewDiscoverer(bkt, locate.MetaConcurrency(opts.discoveryConcurrency))
 
 	log.Info("Running initial discovery")
 
 	iterCtx, iterCancel := context.WithTimeout(ctx, opts.discoveryInterval)
 	defer iterCancel()
-	if err := discoverer.Discover(iterCtx, downsample.ResolutionRaw); err != nil {
+	if err := discoverer.Discover(iterCtx, resolution); err != nil {
 		return nil, fmt.Errorf("unable to run initial discovery: %w", err)
 	}
 
@@ -291,7 +291,7 @@ func setupDiscovery(ctx context.Context, g *run.Group, log *slog.Logger, bkt obj
 
 			iterCtx, iterCancel := context.WithTimeout(ctx, opts.discoveryInterval)
 			defer iterCancel()
-			if err := discoverer.Discover(iterCtx, downsample.ResolutionRaw); err != nil {
+			if err := discoverer.Discover(iterCtx, resolution); err != nil {
 				log.Warn("Unable to discover new blocks", slog.Any("err", err))
 			}
 			return nil
