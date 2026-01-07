@@ -14,6 +14,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -68,6 +69,8 @@ type convertOpts struct {
 	labelPageBufferSize int
 	chunkPageBufferSize int
 	writeConcurrency    int
+
+	metricsTTL time.Duration
 }
 
 func (cfg convertOpts) buildBloomfilterColumns() []parquet.BloomFilterColumn {
@@ -176,6 +179,9 @@ func ConvertTSDBBlock(
 	}
 	start, end := day.MinT(), day.MaxT()
 	name, err := schema.BlockNameForDay(day, externalLabelValue)
+	if err != nil {
+		return fmt.Errorf("unable to create block name: %w", err)
+	}
 
 	shardedRowReaders, err := shardedIndexRowReader(ctx, start, end, blks, *cfg)
 	if err != nil {
