@@ -64,12 +64,20 @@ type sample struct {
 
 // expandXorChunkIterator reads all samples from the iterator and appends them to buf.
 // Stale markers and out of order samples are skipped.
-// Copied from pkg/compact/downsample/downsample.go in thanos.
+// Copied from pkg/compact/downsample/downsample.go in thanos and then modified.
 func expandXorChunkIterator(it chunkenc.Iterator, buf *[]sample) error {
 	// For safety reasons, we check for each sample that it does not go back in time.
 	// If it does, we skip it.
 	lastT := int64(0)
-	for it.Next() != chunkenc.ValNone {
+	for {
+		valueType := it.Next()
+		if valueType == chunkenc.ValNone {
+			break
+		}
+		// TODO: Skip float histograms for now as these panic on At().
+		if valueType == chunkenc.ValFloatHistogram {
+			continue
+		}
 		t, v := it.At()
 		if value.IsStaleNaN(v) {
 			continue
@@ -97,9 +105,6 @@ func collectDownsampledChunks(it chunks.Iterator, logger *slog.Logger) (aggregat
 	if err := it.Err(); err != nil {
 		return res, fmt.Errorf("unable to iterate chunks: %w", err)
 	}
-	if len(chunks) != 0 {
-		logger.Debug("collecting downsampled chunks", slog.Int("num_chunks", len(chunks)))
-	}
 	// NOTE: we need to sort chunks here as they come from different blocks that we merged.
 	// Prometheus does not guarantee that they are sorted. We have to sort them either here or
 	// before submitting them to the query engine.
@@ -108,6 +113,7 @@ func collectDownsampledChunks(it chunks.Iterator, logger *slog.Logger) (aggregat
 	})
 	for _, chk := range chunks {
 		if chk.Chunk.NumSamples() == 0 {
+			logger.Warn("skipping chunk with zero samples")
 			continue
 		}
 

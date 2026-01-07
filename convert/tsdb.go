@@ -81,7 +81,6 @@ func (rr *indexRowReader) Schema() *parquet.Schema {
 
 func (rr *indexRowReader) ReadRows(buf []parquet.Row) (int, error) {
 	if rr.downsampledResolution != utildownsample.ResolutionRaw {
-		// rr.logger.Debug("reading downsampled rows", slog.Int("num_rows", len(buf)), slog.String("resolution", rr.downsampledResolution.String()))
 		return rr.readDownsampledRows(buf)
 	}
 	rr.logger.Debug("reading raw rows", slog.Int("num_rows", len(buf)))
@@ -148,7 +147,8 @@ func (rr *indexRowReader) readDownsampledRows(buf []parquet.Row) (int, error) {
 			colName := schema.LabelNameToColumn(l.Name)
 			lc, ok := rr.schema.Lookup(colName)
 			if !ok {
-				rr.logger.Error("column not found", slog.String("colName", colName), slog.String("labelName", l.Name))
+				// TODO: look at these later on
+				// rr.logger.Error("column not found", slog.String("colName", colName), slog.String("labelName", l.Name))
 				return
 			}
 			rr.rowBuilder.Add(lc.ColumnIndex, parquet.ValueOf(l.Value))
@@ -158,7 +158,6 @@ func (rr *indexRowReader) readDownsampledRows(buf []parquet.Row) (int, error) {
 		rr.rowBuilder.Add(rr.labelHashColumn, parquet.ValueOf(chkLbls.Hash()))
 
 		if allAggregatesEmpty(res) {
-			rr.logger.Info("skipping rows because all aggregates are empty")
 			continue
 		}
 
@@ -173,9 +172,6 @@ func (rr *indexRowReader) readDownsampledRows(buf []parquet.Row) (int, error) {
 	}
 	if j < len(buf) {
 		return i, io.EOF
-	}
-	if i > 0 {
-		rr.logger.Info("written rows", slog.Int("number", i))
 	}
 	return i, rr.seriesSet.Err()
 }
@@ -351,10 +347,11 @@ func (c *concatChunkSeriesSet) Warnings() annotations.Annotations {
 }
 
 func buildDownsampledSeriesSet(ctx context.Context, indexr tsdb.IndexReader, chunkr tsdb.ChunkReader, tombsr tombstones.Reader, mint, maxt int64, sortFn func(a, b labels.Labels) int, logger *slog.Logger) (storage.ChunkSeriesSet, error) {
-	logger.Info("Building downsampled series set")
 	postings := tsdb.AllSortedPostings(ctx, indexr)
 	lb := labels.NewScratchBuilder(16)
 	series := make([]storage.ChunkSeries, 0, 1024)
+	samples := 0
+	nonFloatSamples := 0
 	for postings.Next() {
 		ref := postings.At()
 		lb.Reset()
@@ -370,8 +367,7 @@ func buildDownsampledSeriesSet(ctx context.Context, indexr tsdb.IndexReader, chu
 			// Load chunk bytes or subset via ChunkOrIterable.
 			ch, iterable, cerr := chunkr.ChunkOrIterable(m)
 			if cerr != nil {
-				// log skip verbose
-				// fmt.Printf("downsample: skip chunk ref=%d err=%v\n", m.Ref, cerr)
+				logger.Error("downsample: skip chunk", slog.Int("chunk ref", int(m.Ref)), slog.String("error", cerr.Error()))
 				continue // skip unreadable
 			}
 			if iterable != nil {
@@ -383,6 +379,7 @@ func buildDownsampledSeriesSet(ctx context.Context, indexr tsdb.IndexReader, chu
 				first := true
 				for vt := it.Next(); vt != chunkenc.ValNone; vt = it.Next() {
 					if vt != chunkenc.ValFloat { // skip non-float samples (histograms) for now
+						nonFloatSamples++
 						continue
 					}
 					ts, v := it.At()
@@ -392,6 +389,7 @@ func buildDownsampledSeriesSet(ctx context.Context, indexr tsdb.IndexReader, chu
 					}
 					smaxt = ts
 					app.Append(ts, v)
+					samples++
 				}
 				if it.Err() == nil && !first {
 					full = append(full, chunks.Meta{MinTime: smint, MaxTime: smaxt, Chunk: xc})
@@ -399,6 +397,9 @@ func buildDownsampledSeriesSet(ctx context.Context, indexr tsdb.IndexReader, chu
 				continue
 			}
 			// Normal chunk path.
+			if ch != nil {
+				samples += ch.NumSamples()
+			}
 			full = append(full, chunks.Meta{MinTime: m.MinTime, MaxTime: m.MaxTime, Chunk: ch})
 		}
 		// Tombstone filtering if available.
@@ -426,8 +427,7 @@ func buildDownsampledSeriesSet(ctx context.Context, indexr tsdb.IndexReader, chu
 	if err := postings.Err(); err != nil {
 		return nil, fmt.Errorf("postings error: %w", err)
 	}
-	logger.Info("Built downsampled series set", slog.Int("num_series", len(series)))
+	logger.Info("Built downsampled series set", slog.Int("num_series", len(series)), slog.Int("num_samples", samples), slog.Int("num_non_float_samples_skipped", nonFloatSamples))
 	slices.SortFunc(series, func(a, b storage.ChunkSeries) int { return sortFn(a.Labels(), b.Labels()) })
-	logger.Info("Sorted downsampled series set", slog.Int("num_series", len(series)))
 	return newConcatChunkSeriesSet(series...), nil
 }

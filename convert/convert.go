@@ -399,10 +399,16 @@ func shardedIndexRowReader(
 			seriesSets = append(seriesSets, seriesSet)
 		}
 
-		mergeSeriesSet := newMergeChunkSeriesSet(
-			seriesSets, compareBySortedLabelsFunc(opts.sortLabels), storage.NewCompactingChunkSeriesMerger(storage.ChainedSeriesMerge),
-		)
-
+		var mergeSeriesSet storage.ChunkSeriesSet
+		if opts.resolution != downsample.ResolutionRaw {
+			mergeSeriesSet = newMergeChunkSeriesSet(
+				seriesSets, compareBySortedLabelsFunc(opts.sortLabels), storage.NewConcatenatingChunkSeriesMerger(),
+			)
+		} else {
+			mergeSeriesSet = newMergeChunkSeriesSet(
+				seriesSets, compareBySortedLabelsFunc(opts.sortLabels), storage.NewCompactingChunkSeriesMerger(storage.ChainedSeriesMerge),
+			)
+		}
 		logger.Info("Labels for shard", slog.Int("shard", shardIdx), slog.Int("label_count", len(lbls)))
 
 		slices.Sort(lbls)
@@ -840,16 +846,7 @@ func (s *splitPipeFileWriter) WriteRows(rows []parquet.Row) (int, error) {
 			}
 			converted, err := writer.conv.Convert(rr)
 			if err != nil {
-				return fmt.Errorf("unable to convert rows: %w", err)
-			}
-
-			if s.logger != nil {
-				if converted != len(rows) {
-					s.logger.Error("Row conversion count mismatch", slog.Int("expected", len(rows)), slog.Int("converted", converted))
-				} else {
-					s.logger.Info("Row conversion count correct", slog.Int("expected", len(rows)), slog.Int("converted", converted))
-
-				}
+				return fmt.Errorf("unable to convert rows: %w: converted %v", err, converted)
 			}
 
 			n, err := writer.pw.WriteRows(rr)

@@ -24,6 +24,7 @@ import (
 	"github.com/prometheus/prometheus/tsdb/chunkenc"
 	"github.com/thanos-io/objstore"
 	"github.com/thanos-io/thanos/pkg/block/metadata"
+	thanosdownsample "github.com/thanos-io/thanos/pkg/compact/downsample"
 	"github.com/thanos-io/thanos/pkg/runutil"
 	"golang.org/x/sync/errgroup"
 	"gopkg.in/alecthomas/kingpin.v2"
@@ -428,7 +429,15 @@ func downloadedBlocks(ctx context.Context, log *slog.Logger, bkt objstore.Bucket
 			}); err != nil {
 				return fmt.Errorf("unable to download block %q: %w", src, err)
 			}
-			blk, err := tsdb.OpenBlock(log, dst, chunkenc.NewPool(), tsdb.DefaultPostingsDecoderFactory)
+
+			var pool chunkenc.Pool
+			if m.Thanos.Downsample.Resolution == 0 {
+				pool = chunkenc.NewPool()
+			} else {
+				pool = thanosdownsample.NewPool()
+			}
+
+			blk, err := tsdb.OpenBlock(log, dst, pool, tsdb.DefaultPostingsDecoderFactory)
 			if err != nil {
 				return fmt.Errorf("unable to open block %q: %w", m.ULID, err)
 			}
