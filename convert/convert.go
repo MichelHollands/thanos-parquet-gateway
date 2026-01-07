@@ -389,11 +389,9 @@ func shardedIndexRowReader(
 					logger.Error("Error building downsampled series set", slog.Int("shard", shardIdx), slog.Int("block index", blockIdx), slog.String("err", err.Error()))
 					return nil, fmt.Errorf("unable to build downsampled series set: %w", err)
 				}
-				logger.Info("Built downsampled series set", slog.Int("shard", shardIdx), slog.Int("block index", blockIdx))
 			} else {
 				postings := index.NewListPostings(refs)
 				seriesSet = tsdb.NewBlockChunkSeriesSet(blk.Meta().ULID, indexr, chunkr, tombsr, postings, mint, maxt, false)
-				logger.Info("Built chunk series set", slog.Int("shard", shardIdx), slog.Int("block index", blockIdx))
 			}
 
 			seriesSets = append(seriesSets, seriesSet)
