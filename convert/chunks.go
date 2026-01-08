@@ -92,7 +92,7 @@ func expandXorChunkIterator(it chunkenc.Iterator, buf *[]sample) error {
 
 type aggregateBytes [5][]byte
 
-// Returns collected downsampled chunks: count, sum, min, max, counter.
+// Returns 5 byte slices containing encoded versions of the count, sum, min, max and counter fields of the downsampled chunks.
 func collectDownsampledChunks(it chunks.Iterator, logger *slog.Logger) (aggregateBytes, error) {
 	var (
 		temp [5][]sample
