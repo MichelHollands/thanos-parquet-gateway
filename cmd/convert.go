@@ -321,6 +321,7 @@ func advanceConversion(
 				convert.EncodingConcurrency(opts.encodingConcurrency),
 				convert.WriteConcurrency(opts.writeConcurrency),
 				convert.ChunkBufferPool(parquet.NewFileBufferPool(bufferDir, "chunkbuf-*")),
+				convert.Resolution(resolution),
 			}
 			tracker.MarkConversionInProgress()
 			if err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, logger, convOpts...); err != nil {
@@ -336,39 +337,6 @@ func advanceConversion(
 		if err != nil {
 			return err
 		}
-		logger.Info("Blocks downloaded", slog.Int("count", len(stepBlocks)))
-		// So far stepBlocks is only blocks we needed to download, add blocks already downloaded in previous step.
-		stepBlocks = append(stepBlocks, prevBlocks...)
-
-		for _, blk := range stepBlocks {
-			meta := blk.Meta()
-			logger.Info("TSDB block details",
-				slog.String("ulid", meta.ULID.String()),
-				slog.String("minTime", time.UnixMilli(meta.MinTime).UTC().Format(time.RFC3339)),
-				slog.String("maxTime", time.UnixMilli(meta.MaxTime).UTC().Format(time.RFC3339)),
-				slog.Uint64("series", meta.Stats.NumSeries),
-				slog.Uint64("chunks", meta.Stats.NumChunks),
-				slog.Uint64("samples", meta.Stats.NumSamples),
-			)
-		}
-
-		logger.Info("Starting conversion", slog.String("date", step.Date.String()))
-		convOpts := []convert.ConvertOption{
-			convert.SortBy(opts.sortLabels...),
-			convert.RowGroupSize(opts.rowGroupSize),
-			convert.RowGroupCount(opts.rowGroupCount),
-			convert.EncodingConcurrency(opts.encodingConcurrency),
-			convert.WriteConcurrency(opts.writeConcurrency),
-			convert.ChunkBufferPool(parquet.NewFileBufferPool(bufferDir, "chunkbuf-*")),
-			convert.Resolution(resolution),
-		}
-		err = convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, logger, convOpts...)
-		if err != nil {
-			closeBlocks(logger, stepBlocks...)
-			return fmt.Errorf("unable to convert blocks for date %q: %s", step.Date, err)
-		}
-		logger.Info("Conversion completed", slog.String("date", step.Date.String()))
-		prevBlocks = stepBlocks
 	}
 	logger.Info("Plan completed")
 
