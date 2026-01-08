@@ -11,10 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
-	"log/slog"
+	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -168,9 +168,8 @@ func ConvertTSDBBlock(
 	bkt objstore.Bucket,
 	day util.Date,
 	blks []Convertible,
-	logger *slog.Logger,
 	opts ...ConvertOption,
-) (int, error) {
+) (rerr error) {
 	cfg := &convertOpts{
 		rowGroupSize:        1_000_000,
 		numRowGroups:        6,
@@ -191,11 +190,11 @@ func ConvertTSDBBlock(
 
 	shardedRowReaders, err := shardedIndexRowReader(ctx, start, end, blks, logger, *cfg)
 	if err != nil {
-		return 0, fmt.Errorf("failed to create sharded TSDB row readers: %w", err)
+		return fmt.Errorf("failed to create sharded TSDB row readers: %w", err)
 	}
 	defer func() {
 		for _, rr := range shardedRowReaders {
-			_ = rr.Close()
+			defer errcapture.Do(&rerr, rr.Close, "index row reader close")
 		}
 	}()
 
@@ -231,13 +230,13 @@ func ConvertTSDBBlock(
 
 	err = errGroup.Wait()
 	if err != nil {
-		return 0, fmt.Errorf("failed to convert shards in parallel: %w", err)
+		return fmt.Errorf("failed to convert shards in parallel: %w", err)
 	}
 	if err := writeMetaFile(ctx, start, end, name, int64(len(shardedRowReaders)), bkt, cfg.resolution); err != nil {
 		return 0, fmt.Errorf("failed to write meta file: %w", err)
 	}
 	lastSuccessfulConvertTime.SetToCurrentTime()
-	return len(shardedRowReaders), nil
+	return nil
 }
 
 type blockIndexReader struct {
@@ -280,14 +279,15 @@ func shardedIndexRowReader(
 	blocks []Convertible,
 	logger *slog.Logger,
 	opts convertOpts,
-) ([]*indexRowReader, error) {
+) (reader []*indexRowReader, rerr error) {
 	// Blocks can have multiple entries with the same of ULID in the case of head blocks;
 	// track all blocks by their index in the input slice rather than assuming unique ULIDs.
 	indexReaders := make([]blockIndexReader, len(blocks))
 	// Simpler to track and close these readers separate from those used by shard conversion reader/writers.
+
 	defer func() {
 		for _, indexReader := range indexReaders {
-			_ = indexReader.reader.Close()
+			errcapture.Do(&rerr, indexReader.reader.Close, "index row reader close")
 		}
 	}()
 	logger.Info("Creating index row readers", slog.Int("block count", len(blocks)))
@@ -317,11 +317,10 @@ func shardedIndexRowReader(
 
 	// We close everything if any errors or panic occur
 	allClosers := make([]io.Closer, 0, len(blocks)*3)
-	ok := false
 	defer func() {
-		if !ok {
+		if rerr != nil {
 			for _, closer := range allClosers {
-				_ = closer.Close()
+				errcapture.Do(&rerr, closer.Close, "closer close")
 			}
 		}
 	}()
@@ -455,7 +454,6 @@ func shardedIndexRowReader(
 			logger: logger,
 		}
 	}
-	ok = true
 	return shardIndexRowReader, nil
 }
 
@@ -513,47 +511,42 @@ func shardSeries(
 	// Divide rows evenly across shards to avoid one small shard at the end;
 	// Use (a + b - 1) / b equivalence to math.Ceil(a / b)
 	// so integer division does not cut off the remainder series and to avoid floating point issues.
-	totalShards := (uniqueSeriesCount + (opts.numRowGroups * opts.rowGroupSize) - 1) / (opts.numRowGroups * opts.rowGroupSize)
-	rowsPerShard := (uniqueSeriesCount + totalShards - 1) / totalShards
+	targetTotalShards := (uniqueSeriesCount + (opts.numRowGroups * opts.rowGroupSize) - 1) / (opts.numRowGroups * opts.rowGroupSize)
+	rowsPerShard := (uniqueSeriesCount + targetTotalShards - 1) / targetTotalShards
 
 	// For each shard index i, shardSeries[i] is a map of blockIdx -> []series.
-	shardSeries := make([]map[int][]blockSeries, totalShards)
-	for i := range shardSeries {
-		shardSeries[i] = make(map[int][]blockSeries)
-	}
+	shardSeries := make([]map[int][]blockSeries, 1, targetTotalShards)
+	shardSeries[0] = make(map[int][]blockSeries)
 
-	shardIdx, allSeriesIdx := 0, 0
-	for shardIdx < totalShards {
-		seriesToShard := allSeries[allSeriesIdx:]
-
-		i, uniqueCount := 0, 0
-		matchLabels := labels.Labels{}
-		for i < len(seriesToShard) {
-			current := seriesToShard[i]
-			if labels.Compare(current.labels, matchLabels) != 0 {
-				// New unique series
-
-				if uniqueCount >= rowsPerShard {
-					// Stop before adding current series if it would exceed the unique series count for the shard.
-					// Do not increment, we will start the next shard with this series.
-					break
-				}
-
-				// Unique series limit is not hit yet for the shard; add the series.
-				shardSeries[shardIdx][current.blockIdx] = append(shardSeries[shardIdx][current.blockIdx], current)
-				// Increment unique count, update labels to compare against, and move on to next series
-				uniqueCount++
-				matchLabels = current.labels
-				i++
-			} else {
-				// Same labelset as previous series, add it to the shard but do not increment unique count
-				shardSeries[shardIdx][current.blockIdx] = append(shardSeries[shardIdx][current.blockIdx], current)
-				// Move on to next series
-				i++
+	shardIdx, uniqueCount := 0, 0
+	matchLabels := labels.Labels{}
+	labelColumns := make(map[string]struct{})
+	for _, serie := range allSeries {
+		if labels.Compare(serie.labels, matchLabels) != 0 {
+			// New unique series
+			serie.labels.Range(func(label labels.Label) {
+				labelColumns[label.Name] = struct{}{}
+			})
+			if uniqueCount >= rowsPerShard || len(labelColumns)+schema.ChunkColumnsPerDay+1 >= math.MaxInt16 {
+				// Create a new shard if it would exceed the unique series count for the shard
+				// or if number of label columns exceed max allowed parquet schema.
+				// We will start the next shard with this series.
+				shardIdx++
+				shardSeries = append(shardSeries, make(map[int][]blockSeries))
+				labelColumns = make(map[string]struct{})
+				uniqueCount = 0
 			}
-			allSeriesIdx++
+
+			// Unique series limit is not hit yet for the shard; add the series.
+			shardSeries[shardIdx][serie.blockIdx] = append(shardSeries[shardIdx][serie.blockIdx], serie)
+			// Increment unique count, update labels to compare against, and move on to next series
+			uniqueCount++
+			matchLabels = serie.labels
+		} else {
+			// Same labelset as previous series, add it to the shard but do not increment unique count
+			shardSeries[shardIdx][serie.blockIdx] = append(shardSeries[shardIdx][serie.blockIdx], serie)
+			// Move on to next series
 		}
-		shardIdx++
 	}
 
 	return uniqueSeriesCount, shardSeries, nil

@@ -11,6 +11,7 @@ default:
     - git config --global --add safe.directory $CI_PROJECT_DIR
 
 stages:
+  - validate
   - dependencies
   - lint
   - test
@@ -31,6 +32,73 @@ services:
       - ${CI_PROJECT_DIR}/.cache/go-mod/
     policy: pull-push
 
+# Validate MR title and description
+validate-mr:
+  stage: validate
+  script:
+    - |
+      echo "Validating Merge Request..."
+      
+      # Check if MR title follows naming convention
+      if [[ ! "$CI_MERGE_REQUEST_TITLE" =~ ^(feat|feature|fix|bugfix|chore|docs|refactor|test|perf|style|ci|build|general)(\(.+\))?:\ .+ ]]; then
+        echo "❌ ERROR: MR title does not follow the required naming convention!"
+        echo ""
+        echo "Your MR title: '$CI_MERGE_REQUEST_TITLE'"
+        echo ""
+        echo "Required format: 'type: description' or 'type(scope): description'"
+        echo ""
+        echo "Valid types:"
+        echo "  - feat/feature: New feature"
+        echo "  - fix/bugfix: Bug fix"
+        echo "  - general/chore: General changes, refactoring, maintenance"
+        echo "  - docs: Documentation changes"
+        echo "  - refactor: Code refactoring"
+        echo "  - test: Adding or updating tests"
+        echo "  - perf: Performance improvements"
+        echo "  - ci: CI/CD changes"
+        echo "  - build: Build system changes"
+        echo "  - style: Code style changes"
+        echo ""
+        echo "Examples:"
+        echo "  ✅ feat: add parquet compression support"
+        echo "  ✅ fix: resolve memory leak in query handler"
+        echo "  ✅ general: update dependencies"
+        echo "  ✅ feat(api): add new search endpoint"
+        echo "  ✅ bugfix(db): fix connection pool exhaustion"
+        echo ""
+        exit 1
+      fi
+      
+      echo "✅ MR title validation passed!"
+      echo ""
+      
+      # Check if MR description is not empty
+      if [ -z "$CI_MERGE_REQUEST_DESCRIPTION" ]; then
+        echo "⚠️  WARNING: MR description is empty!"
+        echo ""
+        echo "Please fill out the MR template with:"
+        echo "  - Description of changes"
+        echo "  - Testing results with evidence (screenshots, logs, examples)"
+        echo "  - Checklist completion"
+        echo ""
+      fi
+      
+      # Check for test evidence
+      if [[ ! "$CI_MERGE_REQUEST_DESCRIPTION" =~ "Test Evidence" ]]; then
+        echo "⚠️  WARNING: No test evidence found in MR description!"
+        echo ""
+        echo "Please include test evidence such as:"
+        echo "  - Screenshots of changes"
+        echo "  - Test output/logs"
+        echo "  - Code examples"
+        echo "  - Before/After comparisons"
+        echo ""
+      fi
+      
+      echo "✅ MR validation complete!"
+  allow_failure: false
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
 
 # Dependencies stage
 dependencies:
@@ -136,6 +204,7 @@ docker-buildx-build:
   rules:
     - if: $CI_COMMIT_TAG
     - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
 docker-buildx-push:
   stage: docker-push
