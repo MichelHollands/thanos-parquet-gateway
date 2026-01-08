@@ -229,7 +229,7 @@ func registerConvertApp(app *kingpin.Application) (*kingpin.CmdClause, func(cont
 
 func advanceConversion(
 	ctx context.Context,
-	log *slog.Logger,
+	logger *slog.Logger,
 	tsdbBkt objstore.Bucket,
 	parquetBkt objstore.Bucket,
 	tsdbDiscoverer *locate.TSDBDiscoverer,
@@ -243,7 +243,7 @@ func advanceConversion(
 	blkDir := filepath.Join(opts.tempDir, ".blocks")
 	bufferDir := filepath.Join(opts.tempDir, ".buffers")
 
-	log.Info("Cleaning up previous state", "block_directory", blkDir, "buffer_directory", bufferDir)
+	logger.Info("Cleaning up previous state", "block_directory", blkDir, "buffer_directory", bufferDir)
 	if err := cleanupDirectory(blkDir); err != nil {
 		return fmt.Errorf("unable to clean up block directory: %w", err)
 	}
@@ -260,18 +260,18 @@ func advanceConversion(
 	plan := p.Plan(tsdbMetas, parquetMetas)
 	if len(plan.Steps) == 0 {
 		if !opts.wait {
-			log.Info("nothing to do and --convert.wait is false, exiting.")
+			logger.Info("nothing to do and --convert.wait is false, exiting.")
 			os.Exit(0)
 		}
-		log.Info("Nothing to do")
+		logger.Info("Nothing to do")
 		return nil
 	}
-	log.Info("Planned dates to convert", slog.Int("days", len(plan.Steps)))
+	logger.Info("Planned dates to convert", slog.Int("days", len(plan.Steps)))
 	for _, step := range plan.Steps {
-		log.Info("Plan step", slog.String("date", step.Date.String()), slog.Any("ulids", ulidsFromMetas(step.Sources)))
+		logger.Info("Plan step", slog.String("date", step.Date.String()), slog.Any("ulids", ulidsFromMetas(step.Sources)))
 	}
 
-	log.Info("Starting plan conversions")
+	logger.Info("Starting plan conversions")
 	var (
 		stepBlocks, prevBlocks []convert.Convertible
 	)
@@ -281,29 +281,29 @@ func advanceConversion(
 		tracker := convert.NewConversionTracker(step.Date, opts.metricsTTL)
 		err := func() (err error) {
 			// Close blocks that were open in the previous step but are no longer needed.
-			prevBlocks = closeUnused(log, step.Sources, prevBlocks)
+			prevBlocks = closeUnused(logger, step.Sources, prevBlocks)
 
 			ulids := ulidsFromMetas(step.Sources)
-			log.Info("Converting date", slog.String("date", step.Date.String()), slog.Any("ulids", ulids))
+			logger.Info("Converting date", slog.String("date", step.Date.String()), slog.Any("ulids", ulids))
 
 			toDownload := blocksToDownload(step.Sources, prevBlocks)
-			log.Info("Blocks from previous step", slog.Any("ulids", ulidsFromConvertible(prevBlocks)))
-			log.Info("Blocks to download", slog.Any("ulids", ulidsFromMetas(toDownload)))
-			tracker.MarkDownloadingBlocks(log)
-			stepBlocks, err = downloadedBlocks(ctx, log, tsdbBkt, toDownload, blkDir, opts)
+			logger.Info("Blocks from previous step", slog.Any("ulids", ulidsFromConvertible(prevBlocks)))
+			logger.Info("Blocks to download", slog.Any("ulids", ulidsFromMetas(toDownload)))
+			tracker.MarkDownloadingBlocks(logger)
+			stepBlocks, err = downloadedBlocks(ctx, logger, tsdbBkt, toDownload, blkDir, opts)
 			if err != nil {
 				// NOTE: we might have managed to open a few blocks, make sure to close them too.
-				closeBlocks(log, prevBlocks...)
-				closeBlocks(log, stepBlocks...)
+				closeBlocks(logger, prevBlocks...)
+				closeBlocks(logger, stepBlocks...)
 				return fmt.Errorf("download_blocks_error: unable to download tsdb blocks: %w", err)
 			}
-			log.Info("Blocks downloaded", slog.Int("count", len(stepBlocks)))
+			logger.Info("Blocks downloaded", slog.Int("count", len(stepBlocks)))
 			// So far stepBlocks is only blocks we needed to download, add blocks already downloaded in previous step.
 			stepBlocks = append(stepBlocks, prevBlocks...)
 
 			for _, blk := range stepBlocks {
 				meta := blk.Meta()
-				log.Info("TSDB block details",
+				logger.Info("TSDB block details",
 					slog.String("ulid", meta.ULID.String()),
 					slog.String("minTime", time.UnixMilli(meta.MinTime).UTC().Format(time.RFC3339)),
 					slog.String("maxTime", time.UnixMilli(meta.MaxTime).UTC().Format(time.RFC3339)),
@@ -313,7 +313,7 @@ func advanceConversion(
 				)
 			}
 
-			log.Info("Starting conversion", slog.String("date", step.Date.String()))
+			logger.Info("Starting conversion", slog.String("date", step.Date.String()))
 			convOpts := []convert.ConvertOption{
 				convert.SortBy(opts.sortLabels...),
 				convert.RowGroupSize(opts.rowGroupSize),
@@ -323,26 +323,26 @@ func advanceConversion(
 				convert.ChunkBufferPool(parquet.NewFileBufferPool(bufferDir, "chunkbuf-*")),
 			}
 			tracker.MarkConversionInProgress()
-			if err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, convOpts...); err != nil {
-				closeBlocks(log, stepBlocks...)
+			if err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, logger, convOpts...); err != nil {
+				closeBlocks(logger, stepBlocks...)
 				return fmt.Errorf("conversion_error: unable to convert blocks for date %q: %s", step.Date, err)
 			}
-			log.Info("Conversion completed", slog.String("date", step.Date.String()))
+			logger.Info("Conversion completed", slog.String("date", step.Date.String()))
 
 			prevBlocks = stepBlocks
 			return nil
 		}()
-		tracker.MarkConversionEnd(log, err)
+		tracker.MarkConversionEnd(logger, err)
 		if err != nil {
 			return err
 		}
-		log.Info("Blocks downloaded", slog.Int("count", len(stepBlocks)))
+		logger.Info("Blocks downloaded", slog.Int("count", len(stepBlocks)))
 		// So far stepBlocks is only blocks we needed to download, add blocks already downloaded in previous step.
 		stepBlocks = append(stepBlocks, prevBlocks...)
 
 		for _, blk := range stepBlocks {
 			meta := blk.Meta()
-			log.Info("TSDB block details",
+			logger.Info("TSDB block details",
 				slog.String("ulid", meta.ULID.String()),
 				slog.String("minTime", time.UnixMilli(meta.MinTime).UTC().Format(time.RFC3339)),
 				slog.String("maxTime", time.UnixMilli(meta.MaxTime).UTC().Format(time.RFC3339)),
@@ -352,7 +352,7 @@ func advanceConversion(
 			)
 		}
 
-		log.Info("Starting conversion", slog.String("date", step.Date.String()))
+		logger.Info("Starting conversion", slog.String("date", step.Date.String()))
 		convOpts := []convert.ConvertOption{
 			convert.SortBy(opts.sortLabels...),
 			convert.RowGroupSize(opts.rowGroupSize),
@@ -362,18 +362,18 @@ func advanceConversion(
 			convert.ChunkBufferPool(parquet.NewFileBufferPool(bufferDir, "chunkbuf-*")),
 			convert.Resolution(resolution),
 		}
-		shards, err := convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, log, convOpts...)
+		err = convert.ConvertTSDBBlock(ctx, externalLabelValue, parquetBkt, step.Date, stepBlocks, logger, convOpts...)
 		if err != nil {
-			closeBlocks(log, stepBlocks...)
+			closeBlocks(logger, stepBlocks...)
 			return fmt.Errorf("unable to convert blocks for date %q: %s", step.Date, err)
 		}
-		log.Info("Conversion completed", slog.String("date", step.Date.String()), slog.Int("shards", shards))
+		logger.Info("Conversion completed", slog.String("date", step.Date.String()))
 		prevBlocks = stepBlocks
 	}
-	log.Info("Plan completed")
+	logger.Info("Plan completed")
 
 	// Close all open blocks.
-	closeBlocks(log, prevBlocks...)
+	closeBlocks(logger, prevBlocks...)
 	return nil
 }
 

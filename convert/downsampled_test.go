@@ -375,7 +375,7 @@ func TestConversionOfDownsampled(t *testing.T) {
 		LabelPageBufferSize(units.KiB), // results in 2 pages
 		Resolution(utildownsample.Resolution5m),
 	}
-	if _, err := ConvertTSDBBlock(t.Context(), "", bkt, startTime, []Convertible{downsampledBlock}, logger, opts...); err != nil {
+	if err := ConvertTSDBBlock(t.Context(), "", bkt, startTime, []Convertible{downsampledBlock}, logger, opts...); err != nil {
 		t.Fatalf("unable to convert tsdb block: %s", err)
 	}
 
@@ -497,7 +497,7 @@ func TestConversionOfLocalDownsampledBlock(t *testing.T) {
 		LabelPageBufferSize(units.KiB), // results in 2 pages
 		Resolution(utildownsample.Resolution5m),
 	}
-	if _, err := ConvertTSDBBlock(t.Context(), "", bkt, startTime, []Convertible{downsampledBlock}, logger, opts...); err != nil {
+	if err := ConvertTSDBBlock(t.Context(), "", bkt, startTime, []Convertible{downsampledBlock}, logger, opts...); err != nil {
 		t.Fatalf("unable to convert tsdb block: %s", err)
 	}
 
@@ -712,7 +712,7 @@ func testConvertingMultipleDownsampledBlocksHelper(t *testing.T, resolution util
 			LabelPageBufferSize(units.KiB), // results in 2 pages
 			Resolution(resolution),
 		}
-		if _, err := ConvertTSDBBlock(t.Context(), "", bkt, date, downsampledBlocks, logger, opts...); err != nil {
+		if err := ConvertTSDBBlock(t.Context(), "", bkt, date, downsampledBlocks, logger, opts...); err != nil {
 			t.Fatalf("unable to convert tsdb block: %s", err)
 		}
 	}

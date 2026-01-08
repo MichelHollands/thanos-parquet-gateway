@@ -9,7 +9,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -212,6 +214,8 @@ func createBlockForDay(ctx context.Context, t *testing.T, bkt objstore.Bucket, d
 	st := teststorage.New(t)
 	t.Cleanup(func() { _ = st.Close() })
 
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+
 	app := st.Appender(ctx)
 	app.Append(0, labels.FromStrings("foo", "bar"), d.MinT(), 1)
 	if err := app.Commit(); err != nil {
@@ -219,7 +223,7 @@ func createBlockForDay(ctx context.Context, t *testing.T, bkt objstore.Bucket, d
 	}
 
 	h := st.Head()
-	if err := convert.ConvertTSDBBlock(ctx, "", bkt, d, []convert.Convertible{&convert.HeadBlock{Head: h}}); err != nil {
+	if err := convert.ConvertTSDBBlock(ctx, "", bkt, d, []convert.Convertible{&convert.HeadBlock{Head: h}}, logger); err != nil {
 		return fmt.Errorf("unable to convert blocks: %s", err)
 	}
 	return nil

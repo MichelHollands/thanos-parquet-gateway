@@ -11,10 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
-	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -168,6 +168,7 @@ func ConvertTSDBBlock(
 	bkt objstore.Bucket,
 	day util.Date,
 	blks []Convertible,
+	logger *slog.Logger,
 	opts ...ConvertOption,
 ) (rerr error) {
 	cfg := &convertOpts{
@@ -233,7 +234,7 @@ func ConvertTSDBBlock(
 		return fmt.Errorf("failed to convert shards in parallel: %w", err)
 	}
 	if err := writeMetaFile(ctx, start, end, name, int64(len(shardedRowReaders)), bkt, cfg.resolution); err != nil {
-		return 0, fmt.Errorf("failed to write meta file: %w", err)
+		return fmt.Errorf("failed to write meta file: %w", err)
 	}
 	lastSuccessfulConvertTime.SetToCurrentTime()
 	return nil

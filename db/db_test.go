@@ -8,7 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"os"
 	"slices"
 	"sort"
 	"testing"
@@ -1352,12 +1354,13 @@ func TestExternalAndReplicaLabels(t *testing.T) {
 
 func storageToDBWithBkt(tb testing.TB, st *teststorage.TestStorage, bkt objstore.Bucket, opts ...db.DBOption) *db.DB {
 	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	h := st.DB.Head()
 	ts := time.UnixMilli(h.MinTime()).UTC()
 	day := util.NewDate(ts.Year(), ts.Month(), ts.Day())
 
-	if err := convert.ConvertTSDBBlock(ctx, "", bkt, day, []convert.Convertible{&convert.HeadBlock{Head: h}}); err != nil {
+	if err := convert.ConvertTSDBBlock(ctx, "", bkt, day, []convert.Convertible{&convert.HeadBlock{Head: h}}, logger); err != nil {
 		tb.Fatal(err)
 	}
 

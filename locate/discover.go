@@ -23,7 +23,6 @@ import (
 	"github.com/thanos-io/thanos/pkg/block/metadata"
 
 	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
-	utildownsample "github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/proto/metapb"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
 )
@@ -73,7 +72,7 @@ func (s *Discoverer) Metas() map[string]schema.Meta {
 	return res
 }
 
-func (s *Discoverer) Discover(ctx context.Context, resolution utildownsample.Resolution) error {
+func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolution) error {
 	m := make(map[string][]string)
 	err := s.bkt.Iter(ctx, "", func(n string) error {
 		id, file, ok := schema.SplitBlockPath(n)
@@ -182,7 +181,7 @@ func (s *Discoverer) Discover(ctx context.Context, resolution utildownsample.Res
 	return nil
 }
 
-func readMetaFile(ctx context.Context, bkt objstore.Bucket, name string, resolution utildownsample.Resolution) (schema.Meta, error) {
+func readMetaFile(ctx context.Context, bkt objstore.Bucket, name string, resolution downsample.Resolution) (schema.Meta, error) {
 	mfile := schema.MetaFileNameForBlock(name, resolution)
 	if _, err := bkt.Attributes(ctx, mfile); err != nil {
 		return schema.Meta{}, fmt.Errorf("unable to attr %s: %w", mfile, err)
@@ -223,7 +222,7 @@ type tsdbDiscoveryConfig struct {
 
 	externalLabelMatchers []*labels.Matcher
 	minBlockAge           time.Duration
-	resolution            utildownsample.Resolution
+	resolution            downsample.Resolution
 }
 
 type TSDBDiscoveryOption func(*tsdbDiscoveryConfig)
@@ -247,7 +246,7 @@ func TSDBMinBlockAge(d time.Duration) TSDBDiscoveryOption {
 }
 
 // TSDBUseResolution controls whether downsampled blocks are discovered.
-func TSDBUseResolution(r utildownsample.Resolution) TSDBDiscoveryOption {
+func TSDBUseResolution(r downsample.Resolution) TSDBDiscoveryOption {
 	return func(cfg *tsdbDiscoveryConfig) { cfg.resolution = r }
 }
 
@@ -259,7 +258,7 @@ type TSDBDiscoverer struct {
 
 	externalLabelMatchers []*labels.Matcher
 	minBlockAge           time.Duration
-	resolution            utildownsample.Resolution
+	resolution            downsample.Resolution
 
 	concurrency int
 }

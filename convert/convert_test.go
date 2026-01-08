@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -36,6 +38,8 @@ func TestMain(m *testing.M) {
 func TestConverter(t *testing.T) {
 	st := teststorage.New(t)
 	t.Cleanup(func() { _ = st.Close() })
+
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	bkt, err := filesystem.NewBucket(t.TempDir())
 	if err != nil {
@@ -71,7 +75,7 @@ func TestConverter(t *testing.T) {
 		LabelPageBufferSize(units.KiB), // results in 2 pages
 	}
 
-	if err := ConvertTSDBBlock(t.Context(), "", bkt, d, []Convertible{&HeadBlock{Head: h}}, opts...); err != nil {
+	if err := ConvertTSDBBlock(t.Context(), "", bkt, d, []Convertible{&HeadBlock{Head: h}}, logger, opts...); err != nil {
 		t.Fatalf("unable to convert tsdb block: %s", err)
 	}
 
