@@ -92,6 +92,11 @@ func (s *Discoverer) Discover(ctx context.Context, resolution utildownsample.Res
 		err error
 	}
 
+	metaFile, err := schema.MetafileForResolution(resolution)
+	if err != nil {
+		return err
+	}
+
 	metaC := make(chan metaOrError)
 	go func() {
 		defer close(metaC)
@@ -101,7 +106,7 @@ func (s *Discoverer) Discover(ctx context.Context, resolution utildownsample.Res
 			defer close(workerC)
 
 			for k, v := range m {
-				if !slices.ContainsFunc(v, func(a string) bool { return strings.Contains(a, schema.MetaFile) }) {
+				if !slices.ContainsFunc(v, func(a string) bool { return strings.Contains(a, metaFile) }) {
 					// skip incomplete block
 					continue
 				}
@@ -137,7 +142,7 @@ func (s *Discoverer) Discover(ctx context.Context, resolution utildownsample.Res
 
 	am := make(map[string]struct{})
 	for k, v := range m {
-		if !slices.ContainsFunc(v, func(a string) bool { return strings.Contains(a, schema.MetaFile) }) {
+		if !slices.ContainsFunc(v, func(a string) bool { return strings.Contains(a, metaFile) }) {
 			// skip incomplete block
 			continue
 		}

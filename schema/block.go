@@ -107,3 +107,16 @@ func MetaFileNameForBlock(name string, resolution downsample.Resolution) string 
 
 	return fmt.Sprintf("%s/%s", name, MetaFile)
 }
+
+func MetafileForResolution(resolution downsample.Resolution) (string, error) {
+	switch resolution {
+	case downsample.ResolutionRaw:
+		return MetaFile, nil
+	case downsample.Resolution5m:
+		return "5m." + MetaFile, nil
+	case downsample.Resolution1h:
+		return "1h." + MetaFile, nil
+	default:
+		return "", fmt.Errorf("unknown resolution %d", resolution)
+	}
+}
