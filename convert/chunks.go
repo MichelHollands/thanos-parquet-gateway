@@ -138,10 +138,10 @@ func collectDownsampledChunks(it chunks.Iterator, logger *slog.Logger) (aggregat
 
 	for _, aggrType := range []downsample.AggrType{downsample.AggrCount, downsample.AggrSum, downsample.AggrMin, downsample.AggrMax, downsample.AggrCounter} {
 		samples := temp[aggrType]
-		bts := make([]byte, 0)
 		if len(samples) == 0 {
 			continue
 		}
+		bts := make([]byte, 0)
 		bts = binary.BigEndian.AppendUint64(bts, uint64(len(samples)))
 		for _, s := range samples {
 			bts = binary.BigEndian.AppendUint64(bts, uint64(s.t))
