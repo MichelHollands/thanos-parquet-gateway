@@ -5,6 +5,8 @@
 package locate
 
 import (
+	"io"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -16,6 +18,8 @@ import (
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
 )
 
+var testLogger = slog.New(slog.NewTextHandler(io.Discard, nil))
+
 func TestSyncer(t *testing.T) {
 	t.Run("Syncer always has the blocks from the discovered metas", func(tt *testing.T) {
 		ctx := tt.Context()
@@ -23,7 +27,7 @@ func TestSyncer(t *testing.T) {
 		if err != nil {
 			tt.Fatalf("unable to create bucket: %s", err)
 		}
-		syncer := NewSyncer(bkt)
+		syncer := NewSyncer(bkt, SyncerLogger(testLogger))
 
 		d := util.NewDate(1970, time.January, 1)
 		if err := createBlockForDay(ctx, tt, bkt, d); err != nil {

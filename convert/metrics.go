@@ -43,23 +43,33 @@ func (s ConversionStatus) String() string {
 // ConversionTracker manages the lifecycle of conversion job metrics
 type ConversionTracker struct {
 	date       util.Date
+	partition  *util.Partition
 	startTime  time.Time
 	metricsTTL time.Duration
 }
 
 // NewConversionTracker creates a new tracker for a conversion job
-func NewConversionTracker(date util.Date, metricsTTL time.Duration) *ConversionTracker {
+func NewConversionTracker(date util.Date, partition *util.Partition, metricsTTL time.Duration) *ConversionTracker {
 	tracker := &ConversionTracker{
 		date:       date,
+		partition:  partition,
 		startTime:  time.Now(),
 		metricsTTL: metricsTTL,
 	}
 	return tracker
 }
 
+// dateLabel returns the date label for metrics (either partition string or date string)
+func (ct *ConversionTracker) dateLabel() string {
+	if ct.partition != nil {
+		return ct.partition.String()
+	}
+	return ct.date.String()
+}
+
 // setStatus sets the conversion status, ensuring all states are reported.
 func (ct *ConversionTracker) setStatus(s ConversionStatus) {
-	dateStr := ct.date.String()
+	dateStr := ct.dateLabel()
 
 	statuses := []ConversionStatus{StatusDownloadingBlocks, StatusConversionInProgress, StatusConversionSuccess, StatusConversionFailed}
 	for _, status := range statuses {
@@ -82,7 +92,7 @@ func (ct *ConversionTracker) cleanup() {
 
 	time.Sleep(ct.metricsTTL)
 
-	dateStr := ct.date.String()
+	dateStr := ct.dateLabel()
 	statuses := []ConversionStatus{StatusDownloadingBlocks, StatusConversionInProgress, StatusConversionSuccess, StatusConversionFailed}
 	for _, status := range statuses {
 		conversionStatus.Delete(prometheus.Labels{
@@ -114,13 +124,13 @@ func (ct *ConversionTracker) cleanup() {
 
 // MarkDownloadingBlocks sets the conversion status to downloading blocks
 func (ct *ConversionTracker) MarkDownloadingBlocks(log *slog.Logger) {
-	log.Info("Marking Downloading Blocks", slog.String("date", ct.date.String()))
+	log.Info("Marking Downloading Blocks", slog.String("date", ct.dateLabel()))
 	ct.setStatus(StatusDownloadingBlocks)
 	conversionStartTime.With(prometheus.Labels{
-		"date": ct.date.String(),
+		"date": ct.dateLabel(),
 	}).SetToCurrentTime()
 	activeConversions.With(prometheus.Labels{
-		"date": ct.date.String(),
+		"date": ct.dateLabel(),
 	}).Inc()
 }
 
@@ -131,22 +141,22 @@ func (ct *ConversionTracker) MarkConversionInProgress() {
 
 // MarkConversionSuccess marks the conversion as successful
 func (ct *ConversionTracker) MarkConversionSuccess(log *slog.Logger) {
-	log.Info("Marking Conversion Success", slog.String("date", ct.date.String()))
+	log.Info("Marking Conversion Success", slog.String("date", ct.dateLabel()))
 	defer ct.cleanup()
 
 	duration := time.Since(ct.startTime).Seconds()
 	ct.setStatus(StatusConversionSuccess)
 	conversionEndTime.With(prometheus.Labels{
-		"date":   ct.date.String(),
+		"date":   ct.dateLabel(),
 		"status": StatusConversionSuccess.String(),
 	}).SetToCurrentTime()
 	conversionDuration.With(prometheus.Labels{
-		"date":   ct.date.String(),
+		"date":   ct.dateLabel(),
 		"status": StatusConversionSuccess.String(),
 	}).Observe(duration)
 
 	activeConversions.With(prometheus.Labels{
-		"date": ct.date.String(),
+		"date": ct.dateLabel(),
 	}).Dec()
 
 	lastSuccessfulConvertTime.SetToCurrentTime()
@@ -154,31 +164,31 @@ func (ct *ConversionTracker) MarkConversionSuccess(log *slog.Logger) {
 
 // MarkConversionFailed marks the conversion as failed
 func (ct *ConversionTracker) MarkConversionFailed(log *slog.Logger, errorType string) {
-	log.Info("Marking Conversion Failed", slog.String("date", ct.date.String()), slog.String("error_type", errorType))
+	log.Info("Marking Conversion Failed", slog.String("date", ct.dateLabel()), slog.String("error_type", errorType))
 	defer ct.cleanup()
 
 	duration := time.Since(ct.startTime).Seconds()
 
 	ct.setStatus(StatusConversionFailed)
 	conversionEndTime.With(prometheus.Labels{
-		"date":   ct.date.String(),
+		"date":   ct.dateLabel(),
 		"status": StatusConversionFailed.String(),
 	}).SetToCurrentTime()
 	conversionDuration.With(prometheus.Labels{
-		"date":   ct.date.String(),
+		"date":   ct.dateLabel(),
 		"status": StatusConversionFailed.String(),
 	}).Observe(duration)
 	conversionErrors.With(prometheus.Labels{
-		"date":       ct.date.String(),
+		"date":       ct.dateLabel(),
 		"error_type": errorType,
 	}).Inc()
 	activeConversions.With(prometheus.Labels{
-		"date": ct.date.String(),
+		"date": ct.dateLabel(),
 	}).Dec()
 }
 
 func (ct *ConversionTracker) MarkConversionEnd(log *slog.Logger, err error) {
-	log.Info("Marking Conversion End", slog.String("date", ct.date.String()), slog.Any("error", err))
+	log.Info("Marking Conversion End", slog.String("date", ct.dateLabel()), slog.Any("error", err))
 	if err != nil {
 		errorType := "unknown" // Default
 		if errors.Is(err, context.Canceled) {
@@ -206,7 +216,7 @@ var (
 		Name: "thanos_parquet_conversion_status",
 		Help: "Status of TSDB to Parquet conversion jobs. 1 for active status, 0 for others.",
 	}, []string{
-		"date",   // Date being converted (YYYY-MM-DD format)
+		"date",   // Date/partition being converted (e.g., "2025/01/01" or "2025/01/01/parts/08-10")
 		"status", // Status string for readability
 	})
 

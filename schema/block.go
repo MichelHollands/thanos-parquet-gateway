@@ -43,13 +43,33 @@ func SplitBlockPath(p string) (string, string, bool) {
 		return "", "", false
 	}
 
-	// Hashed form: yyyy/mm/dd/<hash>/<file>
-	if len(parts) >= 5 {
-		return filepath.Join(parts[0], parts[1], parts[2], parts[3]), parts[len(parts)-1], true
+	// Check for "parts" directory (partition format: yyyy/mm/dd/parts/HH-HH/<file>)
+	if len(parts) >= 6 && parts[3] == "parts" && isHourRangeFormat(parts[4]) {
+		return filepath.Join(parts[0], parts[1], parts[2], parts[3], parts[4]), parts[5], true
 	}
 
-	// Plain form: yyyy/mm/dd/<file>
+	// Daily format: yyyy/mm/dd/<file>
 	return filepath.Join(parts[0], parts[1], parts[2]), parts[3], true
+}
+
+// isHourRangeFormat checks if a string matches the HH-HH partition format
+// Examples: "00-02", "08-16", "22-24"
+func isHourRangeFormat(s string) bool {
+	if len(s) != 5 || s[2] != '-' {
+		return false
+	}
+	// Check start hour (00-23)
+	startHour, err := strconv.Atoi(s[:2])
+	if err != nil || startHour < 0 || startHour > 23 {
+		return false
+	}
+	// Check end hour (01-24)
+	endHour, err := strconv.Atoi(s[3:])
+	if err != nil || endHour < 1 || endHour > 24 {
+		return false
+	}
+	// End must be greater than start
+	return endHour > startHour
 }
 
 func DayFromBlockName(blk string) (time.Time, error) {
@@ -75,6 +95,14 @@ func BlockNameForDay(d util.Date, externalLabelValue string) (string, error) {
 	return fmt.Sprintf(dateFormat, year, int(month), day) + "/" + externalLabelValue, nil
 }
 
+func BlockNameForPartition(partition util.Partition, externalLabelValue string) (string, error) {
+	baseName := partition.String()
+	if externalLabelValue == "" {
+		return baseName, nil
+	}
+	return baseName + "/" + externalLabelValue, nil
+}
+
 func LabelsPfileNameForShard(name string, shard int) string {
 	return fmt.Sprintf("%s/%d.%s", name, shard, "labels.parquet")
 }
@@ -84,4 +112,24 @@ func ChunksPfileNameForShard(name string, shard int) string {
 
 func MetaFileNameForBlock(name string) string {
 	return fmt.Sprintf("%s/%s", name, MetaFile)
+}
+
+// IsPartition returns true if the block name represents a partition block (sub-daily).
+// Partition blocks have the format: yyyy/mm/dd/parts/HH-HH
+// Daily blocks have the format: yyyy/mm/dd
+func IsPartition(name string) bool {
+	parts := strings.Split(name, "/")
+	// Partition format: yyyy/mm/dd/parts/HH-HH (5 parts)
+	// Daily format: yyyy/mm/dd (3 parts)
+	return len(parts) >= 5 && parts[3] == "parts" && isHourRangeFormat(parts[4])
+}
+
+// DailyBlockNameForPartition returns the daily block name that would cover the same date.
+// For "2025/12/02/parts/08-10" returns "2025/12/02"
+func DailyBlockNameForPartition(name string) string {
+	parts := strings.Split(name, "/")
+	if len(parts) >= 3 {
+		return filepath.Join(parts[0], parts[1], parts[2])
+	}
+	return name
 }

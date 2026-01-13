@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"testing"
@@ -63,6 +64,7 @@ func TestConverter(t *testing.T) {
 	ts := time.UnixMilli(h.MinTime()).UTC()
 	d := util.NewDate(ts.Year(), ts.Month(), ts.Day())
 
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	opts := []ConvertOption{
 		SortBy(labels.MetricName),
 		RowGroupSize(250),
@@ -70,11 +72,11 @@ func TestConverter(t *testing.T) {
 		LabelPageBufferSize(units.KiB), // results in 2 pages
 	}
 
-	if err := ConvertTSDBBlock(t.Context(), "", bkt, d, []Convertible{&HeadBlock{Head: h}}, opts...); err != nil {
+	if err := ConvertTSDBBlock(t.Context(), logger, "", bkt, d, nil, []Convertible{&HeadBlock{Head: h}}, opts...); err != nil {
 		t.Fatalf("unable to convert tsdb block: %s", err)
 	}
 
-	discoverer := locate.NewDiscoverer(bkt)
+	discoverer := locate.NewDiscoverer(bkt, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := discoverer.Discover(t.Context()); err != nil {
 		t.Fatalf("unable to convert parquet block: %s", err)
 	}

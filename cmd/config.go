@@ -273,7 +273,7 @@ type discoveryOpts struct {
 }
 
 func setupDiscovery(ctx context.Context, g *run.Group, log *slog.Logger, bkt objstore.Bucket, opts discoveryOpts) (*locate.Discoverer, error) {
-	discoverer := locate.NewDiscoverer(bkt, locate.MetaConcurrency(opts.discoveryConcurrency))
+	discoverer := locate.NewDiscoverer(bkt, log, locate.MetaConcurrency(opts.discoveryConcurrency))
 
 	log.Info("Running initial discovery")
 
@@ -397,8 +397,10 @@ func setupMetaFilter(ctx context.Context, g *run.Group, log *slog.Logger, opts s
 func setupSyncer(ctx context.Context, g *run.Group, log *slog.Logger, bkt objstore.Bucket, discoverer *locate.Discoverer, metaFilter locate.MetaFilter, opts syncerOpts) (*locate.Syncer, error) {
 	syncer := locate.NewSyncer(
 		bkt,
+		locate.SyncerLogger(log),
 		locate.FilterMetas(metaFilter),
 		locate.BlockConcurrency(opts.syncerConcurrency),
+		locate.SyncerLabelFilesDir(opts.syncerLabelFilesDir),
 		locate.BlockOptions(
 			locate.ReadBufferSize(opts.syncerReadBufferSize),
 			locate.LabelFilesDir(opts.syncerLabelFilesDir),

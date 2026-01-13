@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -39,7 +41,7 @@ func TestDiscoverer(t *testing.T) {
 		if err != nil {
 			tt.Fatalf("unable to create bucket: %s", err)
 		}
-		discoverer := NewDiscoverer(bkt)
+		discoverer := NewDiscoverer(bkt, nil)
 
 		d := util.NewDate(1970, time.January, 1)
 		if err := createBlockForDay(ctx, tt, bkt, d); err != nil {
@@ -207,6 +209,89 @@ func TestTSDBDiscoverer(t *testing.T) {
 	})
 }
 
+func TestDiscoverer_PartitionBlocks(t *testing.T) {
+	tests := []struct {
+		name         string
+		dailyDates   []util.Date
+		partitions   []util.Partition
+		expectedKeys []string
+	}{
+		{
+			name:       "discovers partition blocks",
+			dailyDates: nil,
+			partitions: []util.Partition{
+				util.NewPartition(time.Date(2025, 1, 19, 0, 0, 0, 0, time.UTC), 2*time.Hour),
+			},
+			expectedKeys: []string{"2025/01/19/parts/00-02"},
+		},
+		{
+			name:       "discovers mixed daily and partition blocks",
+			dailyDates: []util.Date{util.NewDate(2025, time.January, 18)},
+			partitions: []util.Partition{
+				util.NewPartition(time.Date(2025, 1, 19, 0, 0, 0, 0, time.UTC), 2*time.Hour),
+				util.NewPartition(time.Date(2025, 1, 19, 2, 0, 0, 0, time.UTC), 2*time.Hour),
+			},
+			expectedKeys: []string{"2025/01/18", "2025/01/19/parts/00-02", "2025/01/19/parts/02-04"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(tt *testing.T) {
+			ctx := tt.Context()
+			bkt, err := filesystem.NewBucket(tt.TempDir())
+			if err != nil {
+				tt.Fatalf("unable to create bucket: %s", err)
+			}
+			discoverer := NewDiscoverer(bkt, nil)
+
+			// Create daily blocks
+			for _, d := range tc.dailyDates {
+				if err := createBlockForDay(ctx, tt, bkt, d); err != nil {
+					tt.Fatalf("unable to create block for day: %s", err)
+				}
+			}
+
+			// Create partition blocks
+			for _, p := range tc.partitions {
+				if err := createBlockForPartition(ctx, tt, bkt, p); err != nil {
+					tt.Fatalf("unable to create block for partition: %s", err)
+				}
+			}
+
+			if err := discoverer.Discover(ctx); err != nil {
+				tt.Fatalf("unable to discover metas: %s", err)
+			}
+
+			metas := discoverer.Metas()
+			got := slices.Sorted(maps.Keys(metas))
+			if !slices.Equal(got, tc.expectedKeys) {
+				tt.Errorf("expected: %+v, got: %+v", tc.expectedKeys, got)
+			}
+		})
+	}
+}
+
+func createBlockForPartition(ctx context.Context, t *testing.T, bkt objstore.Bucket, partition util.Partition) error {
+	st := teststorage.New(t)
+	t.Cleanup(func() { _ = st.Close() })
+
+	app := st.Appender(ctx)
+	// Add a sample in the middle of the partition
+	midTime := partition.MinT() + (partition.MaxT()-partition.MinT())/2
+	app.Append(0, labels.FromStrings("foo", "bar"), midTime, 1)
+	if err := app.Commit(); err != nil {
+		return fmt.Errorf("unable to commit samples: %s", err)
+	}
+
+	h := st.Head()
+	day := util.NewDate(partition.Start().Year(), partition.Start().Month(), partition.Start().Day())
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := convert.ConvertTSDBBlock(ctx, logger, "", bkt, day, &partition, []convert.Convertible{&convert.HeadBlock{Head: h}}); err != nil {
+		return fmt.Errorf("unable to convert partition: %s", err)
+	}
+	return nil
+}
+
 func createBlockForDay(ctx context.Context, t *testing.T, bkt objstore.Bucket, d util.Date) error {
 	st := teststorage.New(t)
 	t.Cleanup(func() { _ = st.Close() })
@@ -218,7 +303,8 @@ func createBlockForDay(ctx context.Context, t *testing.T, bkt objstore.Bucket, d
 	}
 
 	h := st.Head()
-	if err := convert.ConvertTSDBBlock(ctx, "", bkt, d, []convert.Convertible{&convert.HeadBlock{Head: h}}); err != nil {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := convert.ConvertTSDBBlock(ctx, logger, "", bkt, d, nil, []convert.Convertible{&convert.HeadBlock{Head: h}}); err != nil {
 		return fmt.Errorf("unable to convert blocks: %s", err)
 	}
 	return nil

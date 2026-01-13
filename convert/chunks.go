@@ -17,9 +17,7 @@ import (
 )
 
 func collectChunks(it chunks.Iterator) ([schema.ChunkColumnsPerDay][]byte, error) {
-	var (
-		res [schema.ChunkColumnsPerDay][]byte
-	)
+	var res [schema.ChunkColumnsPerDay][]byte
 	// NOTE: 'it' should hold chunks for one day. Chunks are usually length 2h so we should get 12 of them.
 	chunks := make([]chunks.Meta, 0, 12)
 	for it.Next() {
@@ -34,6 +32,7 @@ func collectChunks(it chunks.Iterator) ([schema.ChunkColumnsPerDay][]byte, error
 	sort.Slice(chunks, func(i, j int) bool {
 		return chunks[i].MinTime < chunks[j].MinTime
 	})
+
 	for _, chk := range chunks {
 		if chk.Chunk.NumSamples() == 0 {
 			continue

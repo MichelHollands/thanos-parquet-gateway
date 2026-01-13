@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/url"
 	"os"
@@ -30,10 +31,12 @@ import (
 
 type Syncer struct {
 	bkt objstore.Bucket
+	log *slog.Logger
 
-	blockOpts   []BlockOption
-	metaFilter  MetaFilter
-	concurrency int
+	blockOpts     []BlockOption
+	metaFilter    MetaFilter
+	concurrency   int
+	labelFilesDir string
 
 	mu     sync.Mutex
 	blocks map[string]*db.Block
@@ -44,9 +47,11 @@ type Syncer struct {
 type SyncerOption func(*syncerConfig)
 
 type syncerConfig struct {
-	blockOpts   []BlockOption
-	metaFilter  MetaFilter
-	concurrency int
+	log           *slog.Logger
+	blockOpts     []BlockOption
+	metaFilter    MetaFilter
+	concurrency   int
+	labelFilesDir string
 }
 
 func BlockOptions(opts ...BlockOption) SyncerOption {
@@ -64,6 +69,18 @@ func FilterMetas(f MetaFilter) SyncerOption {
 func BlockConcurrency(c int) SyncerOption {
 	return func(cfg *syncerConfig) {
 		cfg.concurrency = c
+	}
+}
+
+func SyncerLabelFilesDir(d string) SyncerOption {
+	return func(cfg *syncerConfig) {
+		cfg.labelFilesDir = d
+	}
+}
+
+func SyncerLogger(l *slog.Logger) SyncerOption {
+	return func(cfg *syncerConfig) {
+		cfg.log = l
 	}
 }
 
@@ -88,8 +105,9 @@ func LabelFilesDir(d string) BlockOption {
 
 func NewSyncer(bkt objstore.Bucket, opts ...SyncerOption) *Syncer {
 	cfg := syncerConfig{
-		metaFilter:  AllMetasMetaFilter,
-		concurrency: 1,
+		metaFilter:    AllMetasMetaFilter,
+		concurrency:   1,
+		labelFilesDir: os.TempDir(),
 	}
 
 	for _, o := range opts {
@@ -97,11 +115,13 @@ func NewSyncer(bkt objstore.Bucket, opts ...SyncerOption) *Syncer {
 	}
 
 	return &Syncer{
-		bkt:         bkt,
-		blocks:      make(map[string]*db.Block),
-		blockOpts:   cfg.blockOpts,
-		metaFilter:  cfg.metaFilter,
-		concurrency: cfg.concurrency,
+		bkt:           bkt,
+		log:           cfg.log,
+		blocks:        make(map[string]*db.Block),
+		blockOpts:     cfg.blockOpts,
+		metaFilter:    cfg.metaFilter,
+		concurrency:   cfg.concurrency,
+		labelFilesDir: cfg.labelFilesDir,
 	}
 }
 
@@ -164,8 +184,38 @@ func (s *Syncer) Sync(ctx context.Context, metas map[string]schema.Meta) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// delete blocks that are not in meta map
-	maps.DeleteFunc(s.blocks, func(k string, _ *db.Block) bool { _, ok := metas[k]; return !ok })
+	dailyBlocks := make(map[string]struct{})
+	for name := range metas {
+		if !schema.IsPartition(name) {
+			dailyBlocks[name] = struct{}{}
+		}
+	}
+
+	// Find blocks to remove:
+	// 1. Blocks no longer in metas (deleted from bucket)
+	// 2. Partition blocks where a daily block now exists (superseded)
+	blocksToRemove := make(map[string]*db.Block)
+	for name, blk := range s.blocks {
+		// Check if block was removed from bucket
+		if _, inMetas := metas[name]; !inMetas {
+			blocksToRemove[name] = blk
+			continue
+		}
+		// Check if partition is superseded by a daily block
+		if schema.IsPartition(name) {
+			dailyName := schema.DailyBlockNameForPartition(name)
+			if _, hasDaily := dailyBlocks[dailyName]; hasDaily {
+				blocksToRemove[name] = blk
+				s.log.Info("Partition superseded by daily block", slog.String("partition", name), slog.String("daily", dailyName))
+			}
+		}
+	}
+
+	// Delete label files from disk and remove blocks from map
+	for name, blk := range blocksToRemove {
+		s.deleteBlockFiles(blk)
+		delete(s.blocks, name)
+	}
 
 	// add new blocks that we just loaded
 	maps.Copy(s.blocks, blocks)
@@ -194,11 +244,18 @@ func (s *Syncer) filterBlocks(blks []*db.Block) []*db.Block {
 	return s.metaFilter.filterBlocks(blks)
 }
 
-/*
-TODO: the following functions should be abstracted into syncer somehow, the syncer should decide
-where shards live (s3, disk, memory) and should also do regular maintenance on its on disk state,
-i.e. downloading files that it wants on disk, deleting files that are out of retention, etc.
-*/
+func (s *Syncer) deleteBlockFiles(blk *db.Block) {
+	meta := blk.Meta()
+	for i := range int(meta.Shards) {
+		labelFile := filepath.Join(s.labelFilesDir, url.PathEscape(schema.LabelsPfileNameForShard(meta.Name, i)))
+
+		if err := os.Remove(labelFile); err != nil && !os.IsNotExist(err) {
+			s.log.Warn("Failed to delete stale label file", slog.String("file", labelFile), slog.Any("error", err))
+		} else if err == nil {
+			s.log.Debug("Deleted stale label file", slog.String("block", meta.Name), slog.String("file", labelFile))
+		}
+	}
+}
 
 func newBlockForMeta(ctx context.Context, bkt objstore.Bucket, m schema.Meta, opts ...BlockOption) (*db.Block, error) {
 	cfg := blockConfig{
