@@ -5,6 +5,7 @@
 package util
 
 import (
+	"fmt"
 	"time"
 )
 
@@ -14,12 +15,21 @@ func NewDate(y int, m time.Month, d int) Date {
 	}
 }
 
+// DateFromString parses a date string in "YYYY/MM/DD" format.
+func DateFromString(s string) (Date, error) {
+	t, err := time.Parse("2006/01/02", s)
+	if err != nil {
+		return Date{}, fmt.Errorf("invalid date format %q: %w", s, err)
+	}
+	return Date{t: t}, nil
+}
+
 type Date struct {
 	t time.Time
 }
 
 func (d Date) String() string {
-	return d.t.Format(time.DateOnly)
+	return d.t.Format("2006/01/02")
 }
 
 func (d Date) ToTime() time.Time {
@@ -32,6 +42,12 @@ func (d Date) MinT() int64 {
 
 func (d Date) MaxT() int64 {
 	return d.t.AddDate(0, 0, 1).UnixMilli()
+}
+
+// AddDays returns a new Date with the specified number of days added.
+// Use negative values to subtract days.
+func (d Date) AddDays(days int) Date {
+	return Date{t: d.t.AddDate(0, 0, days)}
 }
 
 func nextDay(t time.Time) time.Time {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -41,6 +42,7 @@ func MetaConcurrency(c int) DiscoveryOption {
 
 type Discoverer struct {
 	bkt objstore.Bucket
+	log *slog.Logger
 
 	mu    sync.Mutex
 	metas map[string]schema.Meta
@@ -48,7 +50,7 @@ type Discoverer struct {
 	concurrency int
 }
 
-func NewDiscoverer(bkt objstore.Bucket, opts ...DiscoveryOption) *Discoverer {
+func NewDiscoverer(bkt objstore.Bucket, log *slog.Logger, opts ...DiscoveryOption) *Discoverer {
 	cfg := discoveryConfig{
 		concurrency: 1,
 	}
@@ -57,6 +59,7 @@ func NewDiscoverer(bkt objstore.Bucket, opts ...DiscoveryOption) *Discoverer {
 	}
 	return &Discoverer{
 		bkt:         bkt,
+		log:         log,
 		metas:       make(map[string]schema.Meta),
 		concurrency: cfg.concurrency,
 	}
@@ -131,10 +134,7 @@ func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolut
 					} else {
 						metaC <- metaOrError{m: meta}
 					}
-					meta.Name = k
-					metaC <- metaOrError{m: meta}
 				}
-
 			}()
 		}
 	}()

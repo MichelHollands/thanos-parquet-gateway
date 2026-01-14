@@ -15,6 +15,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -163,11 +164,12 @@ func Resolution(b downsample.Resolution) ConvertOption {
 
 func ConvertTSDBBlock(
 	ctx context.Context,
+	logger *slog.Logger,
 	externalLabelValue string,
 	bkt objstore.Bucket,
 	day util.Date,
+	partition *util.Partition,
 	blks []Convertible,
-	logger *slog.Logger,
 	opts ...ConvertOption,
 ) (rerr error) {
 	cfg := &convertOpts{
@@ -185,10 +187,39 @@ func ConvertTSDBBlock(
 	for i := range opts {
 		opts[i](cfg)
 	}
-	start, end := day.MinT(), day.MaxT()
-	name := schema.BlockNameForDay(day, externalLabelValue)
+	// Determine time range and block name based on partition vs daily conversion
+	var (
+		name       string
+		mint, maxt int64
+		err        error
+	)
 
-	shardedRowReaders, err := shardedIndexRowReader(ctx, start, end, blks, logger, *cfg)
+	if partition != nil {
+		// Sub-daily partition conversion (for today's data)
+		name, err = schema.BlockNameForPartition(*partition, externalLabelValue)
+		if err != nil {
+			return fmt.Errorf("failed to create sharded TSDB row readers: %w", err)
+		}
+		mint, maxt = partition.MinT(), partition.MaxT()
+	} else {
+		// Daily conversion (for historical data)
+		name = schema.BlockNameForDay(day, externalLabelValue)
+		mint, maxt = day.MinT(), day.MaxT()
+	}
+
+	logger = logger.With(slog.String("component", "ConvertTSDBBlock"))
+	logger.Debug("starting conversion",
+		slog.String("name", name),
+		slog.String("mint", time.UnixMilli(mint).UTC().Format(time.RFC3339)),
+		slog.String("maxt", time.UnixMilli(maxt).UTC().Format(time.RFC3339)),
+		slog.Int("blocks_count", len(blks)),
+		slog.Int("encoding_concurrency", cfg.encodingConcurrency),
+		slog.Int("write_concurrency", cfg.writeConcurrency),
+		slog.Int("row_group_size", cfg.rowGroupSize),
+		slog.Int("num_row_groups", cfg.numRowGroups),
+	)
+
+	shardedRowReaders, err := shardedIndexRowReader(ctx, logger, mint, maxt, blks, *cfg)
 	if err != nil {
 		return fmt.Errorf("failed to create sharded TSDB row readers: %w", err)
 	}
@@ -197,8 +228,11 @@ func ConvertTSDBBlock(
 			defer errcapture.Do(&rerr, rr.Close, "index row reader close")
 		}
 	}()
+	logger.Info("starting parallel block conversion", "shards", len(shardedRowReaders), "write_concurrency", cfg.writeConcurrency)
 
-	logger.Info("Starting parallel block conversion", "shards", len(shardedRowReaders), "write_concurrency", cfg.writeConcurrency)
+	logger.Debug("sharded row readers created",
+		slog.Int("shards_count", len(shardedRowReaders)),
+	)
 
 	errGroup := &errgroup.Group{}
 	errGroup.SetLimit(cfg.writeConcurrency)
@@ -206,8 +240,8 @@ func ConvertTSDBBlock(
 		errGroup.Go(func() error {
 			converter := newConverter(
 				name,
-				start,
-				end,
+				mint,
+				maxt,
 				shard,
 				rr,
 				bkt,
@@ -232,25 +266,12 @@ func ConvertTSDBBlock(
 	if err != nil {
 		return fmt.Errorf("failed to convert shards in parallel: %w", err)
 	}
+	start, end := day.MinT(), day.MaxT()
 	if err := writeMetaFile(ctx, start, end, name, int64(len(shardedRowReaders)), bkt, cfg.resolution); err != nil {
 		return fmt.Errorf("failed to write meta file: %w", err)
 	}
 	lastSuccessfulConvertTime.SetToCurrentTime()
 	return nil
-}
-
-type blockIndexReader struct {
-	blockID  ulid.ULID
-	idx      int // index of the block in the input slice
-	reader   tsdb.IndexReader
-	postings index.Postings
-}
-
-type blockSeries struct {
-	blockIdx  int // index of the block in the input slice
-	seriesIdx int // index of the series in the block postings
-	ref       storage.SeriesRef
-	labels    labels.Labels
 }
 
 func writeMetaFile(ctx context.Context, start int64, end int64, name string, numShards int64, bkt objstore.Bucket, resolution downsample.Resolution) error {
@@ -273,13 +294,35 @@ func writeMetaFile(ctx context.Context, start int64, end int64, name string, num
 	return nil
 }
 
+type blockIndexReader struct {
+	blockID  ulid.ULID
+	idx      int // index of the block in the input slice
+	reader   tsdb.IndexReader
+	postings index.Postings
+}
+
+type blockSeries struct {
+	blockIdx  int // index of the block in the input slice
+	seriesIdx int // index of the series in the block postings
+	ref       storage.SeriesRef
+	labels    labels.Labels
+}
+
 func shardedIndexRowReader(
 	ctx context.Context,
+	logger *slog.Logger,
 	mint, maxt int64,
 	blocks []Convertible,
-	logger *slog.Logger,
 	opts convertOpts,
 ) (reader []*indexRowReader, rerr error) {
+	logger = logger.With(slog.String("component", "shardedIndexRowReader"))
+	logger.Debug("starting",
+		slog.String("mint", time.UnixMilli(mint).UTC().Format(time.RFC3339)),
+		slog.String("maxt", time.UnixMilli(maxt).UTC().Format(time.RFC3339)),
+		slog.Int("blocks_count", len(blocks)),
+		slog.Int("encoding_concurrency", opts.encodingConcurrency),
+	)
+
 	// Blocks can have multiple entries with the same of ULID in the case of head blocks;
 	// track all blocks by their index in the input slice rather than assuming unique ULIDs.
 	indexReaders := make([]blockIndexReader, len(blocks))
@@ -304,6 +347,10 @@ func shardedIndexRowReader(
 		}
 	}
 
+	logger.Debug("index readers created, sharding series",
+		slog.Int("index_readers_count", len(indexReaders)),
+	)
+
 	uniqueSeriesCount, shardedSeries, err := shardSeries(indexReaders, mint, maxt, opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to determine unique series count: %w", err)
@@ -312,6 +359,11 @@ func shardedIndexRowReader(
 		return nil, fmt.Errorf("no series found in the specified time range: %w", err)
 	}
 	logger.Info("Sharding series", slog.Int("unique_series_count", uniqueSeriesCount), slog.Int("num_shards", len(shardedSeries)))
+
+	logger.Debug("series sharded",
+		slog.Int("unique_series_count", uniqueSeriesCount),
+		slog.Int("shards_count", len(shardedSeries)),
+	)
 
 	shardIndexRowReader := make([]*indexRowReader, len(shardedSeries))
 

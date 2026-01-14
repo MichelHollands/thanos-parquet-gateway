@@ -179,7 +179,7 @@ func TestReadingDownsampledWithShardedIndexRowReader(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	readers, err := shardedIndexRowReader(ctx, mint, maxt, []Convertible{downsampledBlock}, logger, cfg)
+	readers, err := shardedIndexRowReader(ctx, logger, mint, maxt, []Convertible{downsampledBlock}, cfg)
 	if err != nil {
 		t.Fatalf("failed to create sharded index row reader: %v", err)
 	}
@@ -375,12 +375,12 @@ func TestConversionOfDownsampled(t *testing.T) {
 		LabelPageBufferSize(units.KiB), // results in 2 pages
 		Resolution(utildownsample.Resolution5m),
 	}
-	if err := ConvertTSDBBlock(t.Context(), "", bkt, startTime, []Convertible{downsampledBlock}, logger, opts...); err != nil {
+	if err := ConvertTSDBBlock(t.Context(), logger, "", bkt, startTime, nil, []Convertible{downsampledBlock}, opts...); err != nil {
 		t.Fatalf("unable to convert tsdb block: %s", err)
 	}
 
 	// Check contents of bucket
-	discoverer := locate.NewDiscoverer(bkt)
+	discoverer := locate.NewDiscoverer(bkt, logger)
 	if err := discoverer.Discover(t.Context(), utildownsample.Resolution5m); err != nil {
 		t.Fatalf("unable to convert parquet block: %s", err)
 	}

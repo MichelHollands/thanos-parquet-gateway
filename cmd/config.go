@@ -274,8 +274,7 @@ type discoveryOpts struct {
 }
 
 func setupDiscovery(ctx context.Context, g *run.Group, log *slog.Logger, bkt objstore.Bucket, opts discoveryOpts, resolution downsample.Resolution) (*locate.Discoverer, error) {
-	discoverer := locate.NewDiscoverer(bkt, locate.MetaConcurrency(opts.discoveryConcurrency))
-
+	discoverer := locate.NewDiscoverer(bkt, log, locate.MetaConcurrency(opts.discoveryConcurrency))
 	log.Info("Running initial discovery")
 
 	iterCtx, iterCancel := context.WithTimeout(ctx, opts.discoveryInterval)
@@ -314,42 +313,6 @@ type tsdbDiscoveryOpts struct {
 	maxTimeOffset time.Duration
 
 	resolution downsample.Resolution
-}
-
-func setupTSDBDiscovery(ctx context.Context, g *run.Group, log *slog.Logger, bkt objstore.Bucket, opts tsdbDiscoveryOpts) (*locate.TSDBDiscoverer, error) {
-	discoverer := locate.NewTSDBDiscoverer(
-		bkt,
-		locate.TSDBMetaConcurrency(opts.discoveryConcurrency),
-		locate.TSDBMinBlockAge(opts.discoveryMinBlockAge),
-		locate.TSDBMatchExternalLabels(opts.externalLabelMatchers...),
-		locate.TSDBUseResolution(opts.resolution),
-	)
-
-	log.Info("Running initial tsdb discovery")
-
-	iterCtx, iterCancel := context.WithTimeout(ctx, opts.discoveryInterval)
-	defer iterCancel()
-	if err := discoverer.Discover(iterCtx); err != nil {
-		return nil, fmt.Errorf("unable to run initial discovery: %w", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	g.Add(func() error {
-		return runutil.Repeat(opts.discoveryInterval, ctx.Done(), func() error {
-			log.Debug("Running tsdb discovery")
-
-			iterCtx, iterCancel := context.WithTimeout(ctx, opts.discoveryInterval)
-			defer iterCancel()
-			if err := discoverer.Discover(iterCtx); err != nil {
-				log.Warn("Unable to discover new tsdb blocks", slog.Any("err", err))
-			}
-			return nil
-		})
-	}, func(error) {
-		log.Info("Stopping tsdb discovery")
-		cancel()
-	})
-	return discoverer, nil
 }
 
 type syncerOpts struct {
@@ -404,8 +367,10 @@ func setupMetaFilter(ctx context.Context, g *run.Group, log *slog.Logger, opts s
 func setupSyncer(ctx context.Context, g *run.Group, log *slog.Logger, bkt objstore.Bucket, discoverer *locate.Discoverer, metaFilter locate.MetaFilter, opts syncerOpts) (*locate.Syncer, error) {
 	syncer := locate.NewSyncer(
 		bkt,
+		locate.SyncerLogger(log),
 		locate.FilterMetas(metaFilter),
 		locate.BlockConcurrency(opts.syncerConcurrency),
+		locate.SyncerLabelFilesDir(opts.syncerLabelFilesDir),
 		locate.BlockOptions(
 			locate.ReadBufferSize(opts.syncerReadBufferSize),
 			locate.LabelFilesDir(opts.syncerLabelFilesDir),

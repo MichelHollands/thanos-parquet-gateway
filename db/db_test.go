@@ -821,7 +821,7 @@ func TestInstantQuery(t *testing.T) {
 			},
 		},
 		{
-			name: "operators",
+			name: "operators_arithmetic",
 			load: `load 5m
 				http_requests_total{job="api-server", instance="0", group="production"}	0+10x10
 				http_requests_total{job="api-server", instance="1", group="production"}	0+20x10
@@ -911,7 +911,7 @@ func TestInstantQuery(t *testing.T) {
 			},
 		},
 		{
-			name: "operators",
+			name: "operators_vector_matching",
 			load: `load 5m
 				  node_var{instance="abc",job="node"} 2
 				  node_role{instance="abc",job="node",role="prometheus"} 1
@@ -954,7 +954,7 @@ func TestInstantQuery(t *testing.T) {
 			},
 		},
 		{
-			name: "at_modifiers",
+			name: "at_modifiers_basic",
 			load: `load 10s
 				  metric{job="1"} 0+1x1000
 				  metric{job="2"} 0+2x1000
@@ -982,7 +982,7 @@ func TestInstantQuery(t *testing.T) {
 			},
 		},
 		{
-			name: "at_modifiers",
+			name: "at_modifiers_aggregations",
 			load: `load 10s
 				  metric{job="1"} 0+1x1000
 				  metric{job="2"} 0+2x1000
@@ -1006,7 +1006,7 @@ func TestInstantQuery(t *testing.T) {
 			},
 		},
 		{
-			name: "at_modifiers",
+			name: "at_modifiers_subqueries",
 			load: `load 10s
 				  metric{job="1"} 0+1x1000
 				  metric{job="2"} 0+2x1000
@@ -1360,19 +1360,19 @@ func storageToDBWithBkt(tb testing.TB, st *teststorage.TestStorage, bkt objstore
 	ts := time.UnixMilli(h.MinTime()).UTC()
 	day := util.NewDate(ts.Year(), ts.Month(), ts.Day())
 
-	if err := convert.ConvertTSDBBlock(ctx, "", bkt, day, []convert.Convertible{&convert.HeadBlock{Head: h}}, logger); err != nil {
+	if err := convert.ConvertTSDBBlock(ctx, logger, "", bkt, day, nil, []convert.Convertible{&convert.HeadBlock{Head: h}}); err != nil {
 		tb.Fatal(err)
 	}
 
-	discoverer := locate.NewDiscoverer(bkt)
+	discoverer := locate.NewDiscoverer(bkt, logger)
 	if err := discoverer.Discover(ctx, downsample.ResolutionRaw); err != nil {
 		tb.Fatal(err)
 	}
-	syncer := locate.NewSyncer(bkt, locate.BlockOptions(locate.LabelFilesDir(tb.TempDir())))
+	syncer := locate.NewSyncer(bkt, locate.SyncerLogger(logger), locate.BlockOptions(locate.LabelFilesDir(tb.TempDir())))
 	if err := syncer.Sync(ctx, discoverer.Metas()); err != nil {
 		tb.Fatal(err)
 	}
-	return db.NewDB(syncer, opts...)
+	return db.NewDB(syncer, logger, opts...)
 }
 
 func storageToDB(tb testing.TB, st *teststorage.TestStorage, opts ...db.DBOption) *db.DB {
