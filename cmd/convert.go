@@ -170,8 +170,6 @@ func (opts *tsdbDiscoveryOpts) registerConvertTSDBFlags(cmd *kingpin.CmdClause) 
 	cmd.Flag("tsdb.discovery.min-block-age", "blocks that have metrics that are younger then this won't be loaded").Default("0s").DurationVar(&opts.discoveryMinBlockAge)
 	downsample.ResolutionVar(cmd.Flag("tsdb.discovery.resolution", "the resolution of the blocks"), &opts.resolution)
 	MatchersVar(cmd.Flag("tsdb.discovery.select-external-labels", "only external labels matching this selector will be discovered").PlaceHolder("SELECTOR"), &opts.externalLabelMatchers)
-	cmd.Flag("tsdb.discovery.min-time", "relative start offset (e.g. -168h). By default conversion rounds to day start (00:00:00 UTC)").Default("0s").DurationVar(&opts.minTimeOffset)
-	cmd.Flag("tsdb.discovery.max-time", "relative end offset (e.g. -48h). By default conversion rounds to next day start (exclusive)").Default("0s").DurationVar(&opts.maxTimeOffset)
 }
 
 func (opts *apiOpts) registerConvertFlags(cmd *kingpin.CmdClause) {
