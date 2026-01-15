@@ -43,6 +43,13 @@ const (
 const (
 	ChunkColumnLength  = 8 * time.Hour
 	ChunkColumnsPerDay = 3
+
+	// Number of columns that come before label columns in the parquet schema
+	// (in alphabetical order). Used for computing relative label column indexes.
+	// Regular schema: chunk_0, chunk_1, chunk_2, hash, index = 5 columns
+	RegularColumnsBeforeLabels = 5
+	// Downsampled schema: count, counter, hash, index = 4 columns
+	DownsampledColumnsBeforeLabels = 4
 )
 
 const (

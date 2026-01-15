@@ -55,7 +55,7 @@ func TestDiscoverer(t *testing.T) {
 		}
 
 		metas := discoverer.Metas()
-		if expect, got := []string{"1970/01/01"}, slices.Sorted(maps.Keys(metas)); !slices.Equal(got, expect) {
+		if expect, got := []string{"1970/01/01@raw"}, slices.Sorted(maps.Keys(metas)); !slices.Equal(got, expect) {
 			tt.Errorf("expected: %+v, got: %+v", expect, got)
 		}
 
@@ -70,7 +70,7 @@ func TestDiscoverer(t *testing.T) {
 		}
 
 		metas = discoverer.Metas()
-		if expect, got := []string{"1970/01/01", "1970/01/02"}, slices.Sorted(maps.Keys(metas)); !slices.Equal(got, expect) {
+		if expect, got := []string{"1970/01/01@raw", "1970/01/02@raw"}, slices.Sorted(maps.Keys(metas)); !slices.Equal(got, expect) {
 			tt.Errorf("expected: %+v, got: %+v", expect, got)
 		}
 	})
@@ -224,7 +224,7 @@ func TestDiscoverer_PartitionBlocks(t *testing.T) {
 			partitions: []util.Partition{
 				util.NewPartition(time.Date(2025, 1, 19, 0, 0, 0, 0, time.UTC), 2*time.Hour),
 			},
-			expectedKeys: []string{"2025/01/19/parts/00-02"},
+			expectedKeys: []string{"2025/01/19/parts/00-02@raw"},
 		},
 		{
 			name:       "discovers mixed daily and partition blocks",
@@ -233,7 +233,7 @@ func TestDiscoverer_PartitionBlocks(t *testing.T) {
 				util.NewPartition(time.Date(2025, 1, 19, 0, 0, 0, 0, time.UTC), 2*time.Hour),
 				util.NewPartition(time.Date(2025, 1, 19, 2, 0, 0, 0, time.UTC), 2*time.Hour),
 			},
-			expectedKeys: []string{"2025/01/18", "2025/01/19/parts/00-02", "2025/01/19/parts/02-04"},
+			expectedKeys: []string{"2025/01/18@raw", "2025/01/19/parts/00-02@raw", "2025/01/19/parts/02-04@raw"},
 		},
 	}
 

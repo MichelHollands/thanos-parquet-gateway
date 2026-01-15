@@ -26,7 +26,6 @@ import (
 	"github.com/thanos-io/objstore"
 
 	"github.com/thanos-io/thanos-parquet-gateway/db"
-	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
 )
 
@@ -248,7 +247,7 @@ func (s *Syncer) filterBlocks(blks []*db.Block) []*db.Block {
 func (s *Syncer) deleteBlockFiles(blk *db.Block) {
 	meta := blk.Meta()
 	for i := range int(meta.Shards) {
-		labelFile := filepath.Join(s.labelFilesDir, url.PathEscape(schema.LabelsPfileNameForShard(meta.Name, i, downsample.ResolutionRaw)))
+		labelFile := filepath.Join(s.labelFilesDir, url.PathEscape(schema.LabelsPfileNameForShard(meta.Name, i, meta.Resolution)))
 
 		if err := os.Remove(labelFile); err != nil && !os.IsNotExist(err) {
 			s.log.Warn("Failed to delete stale label file", slog.String("file", labelFile), slog.Any("error", err))
@@ -294,7 +293,7 @@ func bucketReaderFromContext(bkt objstore.Bucket, name string) func(context.Cont
 }
 
 func readShard(ctx context.Context, bkt objstore.Bucket, m schema.Meta, i int, cfg blockConfig) (s *db.Shard, err error) {
-	chunkspfile := schema.ChunksPfileNameForShard(m.Name, i, downsample.ResolutionRaw)
+	chunkspfile := schema.ChunksPfileNameForShard(m.Name, i, m.Resolution)
 	attrs, err := bkt.Attributes(ctx, chunkspfile)
 	if err != nil {
 		return nil, fmt.Errorf("unable to attr chunks parquet file %q: %w", chunkspfile, err)
@@ -313,7 +312,7 @@ func readShard(ctx context.Context, bkt objstore.Bucket, m schema.Meta, i int, c
 		return nil, fmt.Errorf("unable to open chunks parquet file %q: %w", chunkspfile, err)
 	}
 
-	labelspfile := schema.LabelsPfileNameForShard(m.Name, i, downsample.ResolutionRaw)
+	labelspfile := schema.LabelsPfileNameForShard(m.Name, i, m.Resolution)
 	labelspfilePath := filepath.Join(cfg.labelFilesDir, url.PathEscape(labelspfile))
 
 	// If we were not able to read the file for any reason we delete it and retry.

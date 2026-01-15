@@ -28,12 +28,14 @@ import (
 	"github.com/prometheus/prometheus/tsdb/chunks"
 	"github.com/prometheus/prometheus/util/annotations"
 
+	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/encoding"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/limits"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/tracing"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/warnings"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
+	thanos_downsample "github.com/thanos-io/thanos/pkg/compact/downsample"
 )
 
 // materializeSeries reconstructs the ChunkSeries that belong to the specified row ranges (rr).
@@ -86,7 +88,17 @@ func materializeSeries(
 		if hints.Func == "series" {
 			return nil
 		}
-		chks, err := materializeChunks(ctx, m, rgi, mint, maxt, rr)
+		
+		var chks [][]chunks.Meta
+		var err error
+		
+		// Choose appropriate materialization based on resolution
+		if m.Meta.Resolution == downsample.ResolutionRaw {
+			chks, err = materializeChunks(ctx, m, rgi, mint, maxt, rr)
+		} else {
+			chks, err = materializeDownsampledChunks(ctx, m, rgi, mint, maxt, rr)
+		}
+		
 		if err != nil {
 			return fmt.Errorf("unable to materialize chunks: %w", err)
 		}
@@ -228,6 +240,11 @@ func materializeLabelsV1(ctx context.Context, h *storage.SelectHints, m SelectRe
 		}
 
 		seen := make(map[string]struct{})
+		// Stored indexes are relative to the first label column (0-based).
+		// In the label file schema, there's only LabelIndexColumn before labels,
+		// so we add 1 to convert to label file column indexes.
+		const labelFileColumnOffset = 1
+
 		for _, colsIdx := range colsIdxs {
 			key := yoloString(colsIdx.ByteArray())
 			if _, ok := seen[key]; !ok {
@@ -236,7 +253,8 @@ func materializeLabelsV1(ctx context.Context, h *storage.SelectHints, m SelectRe
 					return nil, fmt.Errorf("unable to decode column index: %w", err)
 				}
 				for _, idx := range idxs {
-					colsMap[idx] = &[]parquet.Value{}
+					// Add offset to convert from relative (0-based) to label file column index
+					colsMap[idx+labelFileColumnOffset] = &[]parquet.Value{}
 				}
 				seen[key] = struct{}{}
 			}
@@ -401,6 +419,196 @@ func materializeChunks(
 	return r, nil
 }
 
+// materializeDownsampledChunks reads downsampled aggregate data from parquet columns
+// and reconstructs chunks.Meta objects containing AggrChunk data.
+func materializeDownsampledChunks(
+	ctx context.Context,
+	m SelectReadMeta,
+	rgi int,
+	mint int64,
+	maxt int64,
+	rr []rowRange,
+) ([][]chunks.Meta, error) {
+	rowCount := totalRows(rr)
+	rg := m.ChunkPfile.RowGroups()[rgi]
+
+	// Map aggregate type to column name
+	aggrColumns := map[thanos_downsample.AggrType]string{
+		thanos_downsample.AggrCount:   schema.CountColumn,
+		thanos_downsample.AggrSum:     schema.SumColumn,
+		thanos_downsample.AggrMin:     schema.MinColumn,
+		thanos_downsample.AggrMax:     schema.MaxColumn,
+		thanos_downsample.AggrCounter: schema.CounterColumn,
+	}
+
+	// Read all aggregate columns
+	aggrValues := make(map[thanos_downsample.AggrType][]parquet.Value)
+	g, ctx := errgroup.WithContext(ctx)
+
+	for aggrType, colName := range aggrColumns {
+		col, ok := rg.Schema().Lookup(colName)
+		if !ok {
+			return nil, fmt.Errorf("unable to find aggregate column %q", colName)
+		}
+		cci := col.ColumnIndex
+		cc := rg.ColumnChunks()[cci]
+
+		g.Go(func() error {
+			values, err := materializeChunkColumn(
+				ctx,
+				rg,
+				cc,
+				rr,
+				withByteQuota(m.ChunkBytesQuota),
+				withReaderFromContext(m.ChunkFileReaderFromContext),
+				withPartitionMaxRangeSize(m.ChunkPagePartitionMaxRange),
+				withPartitionMaxGapSize(m.ChunkPagePartitionMaxGap),
+				withPartitionMaxConcurrency(m.ChunkPagePartitionMaxConcurrency),
+			)
+			if err != nil {
+				return fmt.Errorf("unable to materialize aggregate column %q: %w", colName, err)
+			}
+			aggrValues[aggrType] = values
+			return nil
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return nil, fmt.Errorf("unable to process aggregate chunks: %w", err)
+	}
+
+	// Build AggrChunks from the aggregate data
+	result := make([][]chunks.Meta, rowCount)
+	for i := range result {
+		// Collect all aggregate types for this row
+		aggrData := make(map[thanos_downsample.AggrType][]byte)
+		hasData := false
+
+		for aggrType := range aggrColumns {
+			values := aggrValues[aggrType]
+			if i < len(values) && !values[i].IsNull() {
+				data := values[i].ByteArray()
+				if len(data) > 0 {
+					aggrData[aggrType] = data
+					hasData = true
+				}
+			}
+		}
+
+		if !hasData {
+			result[i] = []chunks.Meta{}
+			continue
+		}
+
+		// Build an AggrChunk from the aggregate data and extract time range
+		aggrChunk, chunkMinTime, chunkMaxTime, err := buildAggrChunkFromParquetData(aggrData)
+		if err != nil {
+			return nil, fmt.Errorf("unable to build aggregate chunk for row %d: %w", i, err)
+		}
+
+		// Only include chunk if it overlaps with the requested time range
+		if chunkMaxTime < mint || chunkMinTime > maxt {
+			result[i] = []chunks.Meta{}
+			continue
+		}
+
+		// For downsampled data, we need to expose a specific aggregate.
+		// Use the counter aggregate if available (for counters), otherwise use count.
+		// This allows basic queries to work with downsampled data.
+		var chunkToReturn chunkenc.Chunk = aggrChunk
+		if ac, ok := aggrChunk.(*thanos_downsample.AggrChunk); ok {
+			// Try counter first (for counter metrics)
+			if counterChunk, err := ac.Get(thanos_downsample.AggrCounter); err == nil {
+				chunkToReturn = counterChunk
+			} else if countChunk, err := ac.Get(thanos_downsample.AggrCount); err == nil {
+				// Fall back to count aggregate
+				chunkToReturn = countChunk
+			}
+			// If neither exists, use the AggrChunk as-is
+		}
+
+		result[i] = []chunks.Meta{
+			{
+				MinTime: chunkMinTime,
+				MaxTime: chunkMaxTime,
+				Chunk:   chunkToReturn,
+			},
+		}
+	}
+
+	return result, nil
+}
+
+// buildAggrChunkFromParquetData creates an AggrChunk from parquet aggregate data.
+// The parquet data format for each aggregate is: [numSamples:8][timestamp:8, value:8]...
+// Returns the AggrChunk, minTime, maxTime, and error.
+func buildAggrChunkFromParquetData(aggrData map[thanos_downsample.AggrType][]byte) (chunkenc.Chunk, int64, int64, error) {
+	var (
+		minTime int64 = math.MaxInt64
+		maxTime int64 = math.MinInt64
+	)
+
+	// Create XOR chunks for each aggregate type
+	var aggrChunks [5]chunkenc.Chunk
+	for aggrType := thanos_downsample.AggrCount; aggrType <= thanos_downsample.AggrCounter; aggrType++ {
+		data, ok := aggrData[aggrType]
+		if !ok || len(data) < 8 {
+			continue
+		}
+
+		// Decode the parquet format: [numSamples:8][timestamp:8, value:8]...
+		numSamples := binary.BigEndian.Uint64(data[0:8])
+		if numSamples == 0 {
+			continue
+		}
+
+		// Create a new XOR chunk and append samples
+		chk := chunkenc.NewXORChunk()
+		appender, err := chk.Appender()
+		if err != nil {
+			return nil, 0, 0, fmt.Errorf("unable to create chunk appender for aggregate %d: %w", aggrType, err)
+		}
+
+		offset := 8
+		for j := uint64(0); j < numSamples; j++ {
+			if offset+16 > len(data) {
+				return nil, 0, 0, fmt.Errorf("insufficient data for sample %d in aggregate %d", j, aggrType)
+			}
+
+			timestamp := int64(binary.BigEndian.Uint64(data[offset : offset+8]))
+			valueUint := binary.BigEndian.Uint64(data[offset+8 : offset+16])
+
+			// Convert value based on aggregate type
+			var value float64
+			if aggrType == thanos_downsample.AggrCount || aggrType == thanos_downsample.AggrCounter {
+				// Count and Counter are stored as integers
+				value = float64(valueUint)
+			} else {
+				// Sum, Min, Max are stored as float64
+				value = math.Float64frombits(valueUint)
+			}
+
+			appender.Append(timestamp, value)
+
+			if timestamp < minTime {
+				minTime = timestamp
+			}
+			if timestamp > maxTime {
+				maxTime = timestamp
+			}
+
+			offset += 16
+		}
+
+		aggrChunks[aggrType] = chk
+	}
+
+	// Use Thanos's EncodeAggrChunk to create the proper AggrChunk
+	aggrChunk := thanos_downsample.EncodeAggrChunk(aggrChunks)
+
+	return aggrChunk, minTime, maxTime, nil
+}
+
 type chunkHeader struct {
 	MinTime int64
 	MaxTime int64
@@ -507,6 +715,12 @@ func materializeLabelNamesV1(ctx context.Context, meta LabelNamesReadMeta, rgi i
 
 	seen := make(map[string]struct{})
 	colIdxs := make(map[int]struct{})
+	
+	// Stored indexes are relative to the first label column (0-based).
+	// In the label file schema, there's only LabelIndexColumn before labels,
+	// so we add 1 to convert to label file column indexes.
+	const labelFileColumnOffset = 1
+	
 	for _, colsIdx := range colsIdxs {
 		key := yoloString(colsIdx.ByteArray())
 		if _, ok := seen[key]; !ok {
@@ -515,7 +729,8 @@ func materializeLabelNamesV1(ctx context.Context, meta LabelNamesReadMeta, rgi i
 				return nil, annos, fmt.Errorf("materializer failed to decode column index: %w", err)
 			}
 			for _, idx := range idxs {
-				colIdxs[idx] = struct{}{}
+				// Add offset to convert from relative (0-based) to label file column index
+				colIdxs[idx+labelFileColumnOffset] = struct{}{}
 			}
 			seen[key] = struct{}{}
 		}

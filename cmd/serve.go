@@ -38,7 +38,6 @@ import (
 	cfgrpc "github.com/thanos-io/thanos-parquet-gateway/api/grpc"
 	cfhttp "github.com/thanos-io/thanos-parquet-gateway/api/http"
 	cfdb "github.com/thanos-io/thanos-parquet-gateway/db"
-	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
 )
 
@@ -157,7 +156,7 @@ func registerServeApp(app *kingpin.Application) (*kingpin.CmdClause, func(contex
 			return fmt.Errorf("unable to setup bucket: %w", err)
 		}
 
-		discoverer, err := setupDiscovery(ctx, &g, log, bkt, opts.discovery, downsample.ResolutionRaw)
+		discoverer, err := setupDiscovery(ctx, &g, log, bkt, opts.discovery)
 		if err != nil {
 			return fmt.Errorf("unable to setup discovery: %w", err)
 		}

@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/limits"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/tracing"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
@@ -200,6 +201,11 @@ func (db *DBQueryable) Querier(mint, maxt int64) (storage.Querier, error) {
 	// This prevents duplicate data when both partitions and daily blocks exist
 	// during the transition period (after daily conversion, before partition cleanup).
 	bs = filterOverlappingPartitions(bs, db.log)
+
+	// Select the best resolution for each unique date based on query time range.
+	// When multiple resolution blocks exist for the same date (raw, 5m, 1h),
+	// prefer the most appropriate resolution based on the query span.
+	bs = selectBestResolutionBlocks(bs, mint, maxt, db.log)
 
 	// We can honor projections if all blocks that participate in the query
 	// are at least V2. We introduced a labels-hash column in V2 which is
@@ -452,4 +458,91 @@ func blockTypeFromTimeRange(mint, maxt int64) string {
 	default:
 		return "unknown"
 	}
+}
+
+// selectBestResolutionBlocks chooses the best resolution block for each unique date/partition.
+// When multiple resolution blocks exist for the same date (raw, 5m, 1h), this function
+// selects the most appropriate resolution based on the query time range:
+// - For queries spanning 10+ days: prefer 1h resolution
+// - For queries spanning 3-10 days: prefer 5m resolution
+// - Otherwise: prefer raw resolution
+func selectBestResolutionBlocks(blocks []*Block, mint, maxt int64, log *slog.Logger) []*Block {
+	const (
+		millisPerDay = 24 * 60 * 60 * 1000
+		threeDays    = 3 * millisPerDay
+		tenDays      = 10 * millisPerDay
+	)
+
+	// Determine target resolution based on query time range
+	timeRange := maxt - mint
+	var targetResolution downsample.Resolution
+	if timeRange >= tenDays {
+		targetResolution = downsample.Resolution1h
+	} else if timeRange >= threeDays {
+		targetResolution = downsample.Resolution5m
+	} else {
+		targetResolution = downsample.ResolutionRaw
+	}
+
+	log.Debug("selecting blocks by resolution",
+		slog.String("query_range", (time.Duration(timeRange)*time.Millisecond).String()),
+		slog.String("target_resolution", targetResolution.String()),
+	)
+
+	// Group blocks by their base name (date/partition path)
+	// Multiple resolution blocks for the same date have the same name
+	blocksByName := make(map[string][]*Block)
+	for _, blk := range blocks {
+		blocksByName[blk.Meta().Name] = append(blocksByName[blk.Meta().Name], blk)
+	}
+
+	// For each base name, select the block with the best resolution
+	result := make([]*Block, 0, len(blocks))
+	for baseName, candidateBlocks := range blocksByName {
+		if len(candidateBlocks) == 1 {
+			// Only one resolution available, use it
+			result = append(result, candidateBlocks[0])
+			continue
+		}
+
+		// Find the best match by resolution preference order:
+		// 1. Exact match to target resolution
+		// 2. Next higher resolution (better quality)
+		// 3. Next lower resolution (fallback)
+		var selected *Block
+		var exactMatch, higherResMatch, lowerResMatch *Block
+
+		for _, blk := range candidateBlocks {
+			res := blk.Meta().Resolution
+			if res == targetResolution {
+				exactMatch = blk
+			} else if res > targetResolution && (higherResMatch == nil || res < higherResMatch.Meta().Resolution) {
+				higherResMatch = blk
+			} else if res < targetResolution && (lowerResMatch == nil || res > lowerResMatch.Meta().Resolution) {
+				lowerResMatch = blk
+			}
+		}
+
+		// Select in preference order
+		if exactMatch != nil {
+			selected = exactMatch
+		} else if higherResMatch != nil {
+			selected = higherResMatch
+		} else if lowerResMatch != nil {
+			selected = lowerResMatch
+		} else {
+			// Fallback: pick the first one
+			selected = candidateBlocks[0]
+		}
+
+		log.Debug("selected resolution block",
+			slog.String("base_name", baseName),
+			slog.String("selected_resolution", selected.Meta().Resolution.String()),
+			slog.Int("candidates", len(candidateBlocks)),
+		)
+
+		result = append(result, selected)
+	}
+
+	return result
 }

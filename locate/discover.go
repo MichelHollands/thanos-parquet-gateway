@@ -40,6 +40,11 @@ func MetaConcurrency(c int) DiscoveryOption {
 	}
 }
 
+// metaKey creates a unique key for a block by combining name and resolution
+func metaKey(name string, resolution downsample.Resolution) string {
+	return fmt.Sprintf("%s@%s", name, resolution.String())
+}
+
 type Discoverer struct {
 	bkt objstore.Bucket
 	log *slog.Logger
@@ -73,6 +78,23 @@ func (s *Discoverer) Metas() map[string]schema.Meta {
 	maps.Copy(res, s.metas)
 
 	return res
+}
+
+// DiscoverAll discovers blocks of all resolutions (raw, 5m, 1h)
+func (s *Discoverer) DiscoverAll(ctx context.Context) error {
+	resolutions := []downsample.Resolution{
+		downsample.ResolutionRaw,
+		downsample.Resolution5m,
+		downsample.Resolution1h,
+	}
+
+	for _, resolution := range resolutions {
+		if err := s.Discover(ctx, resolution); err != nil {
+			return fmt.Errorf("unable to discover blocks with resolution %s: %w", resolution.String(), err)
+		}
+	}
+
+	return nil
 }
 
 func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolution) error {
@@ -112,7 +134,8 @@ func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolut
 					// skip incomplete block
 					continue
 				}
-				if _, ok := s.metas[k]; ok {
+				key := metaKey(k, resolution)
+				if _, ok := s.metas[key]; ok {
 					// we already got the block
 					continue
 				}
@@ -145,7 +168,7 @@ func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolut
 			// skip incomplete block
 			continue
 		}
-		am[k] = struct{}{}
+		am[metaKey(k, resolution)] = struct{}{}
 	}
 
 	nm := make(map[string]schema.Meta)
@@ -153,7 +176,7 @@ func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolut
 		if m.err != nil {
 			return fmt.Errorf("unable to read meta: %w", m.err)
 		}
-		nm[m.m.Name] = m.m
+		nm[metaKey(m.m.Name, resolution)] = m.m
 	}
 
 	s.mu.Lock()
@@ -214,6 +237,7 @@ func readMetaFile(ctx context.Context, bkt objstore.Bucket, name string, resolut
 		Maxt:           metapb.GetMaxt(),
 		Shards:         metapb.GetShards(),
 		ColumnsForName: m,
+		Resolution:     resolution,
 	}, nil
 }
 
