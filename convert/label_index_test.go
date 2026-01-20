@@ -30,6 +30,7 @@ import (
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
 )
+
 // createTestSeriesWithVariedLabels creates 30 series with different label combinations:
 // - First 10 series: all labels (a-j)
 // - Second 10 series: odd labels (a, c, e, g, i)
@@ -37,7 +38,7 @@ import (
 func createTestSeriesWithVariedLabels(t *testing.T, app storage.Appender, baseTime int64) {
 	t.Helper()
 
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		// All series have __name__
 		lblsSlice := []string{"__name__", fmt.Sprintf("metric_%d", i)}
 
@@ -77,7 +78,7 @@ func createTestSeriesWithVariedLabels(t *testing.T, app storage.Appender, baseTi
 
 		lbls := labels.FromStrings(lblsSlice...)
 
-		for j := 0; j < 10; j++ {
+		for j := range 10 {
 			_, err := app.Append(0, lbls, baseTime+int64(j*60000), float64(j))
 			if err != nil {
 				t.Fatalf("failed to append: %v", err)
@@ -170,7 +171,7 @@ func findLabelFile(t *testing.T, bucketPath string) string {
 }
 
 // validateLabelIndexes reads a label parquet file and validates all indexes are non-negative and valid.
-func validateLabelIndexes(t *testing.T, ctx context.Context, bkt *filesystem.Bucket, labelFile string, expectedSeriesCount int) {
+func validateLabelIndexes(ctx context.Context, t *testing.T, bkt *filesystem.Bucket, labelFile string, expectedSeriesCount int) {
 	t.Helper()
 
 	reader, err := bkt.Get(ctx, labelFile)
@@ -268,6 +269,7 @@ func validateLabelIndexes(t *testing.T, ctx context.Context, bkt *filesystem.Buc
 		t.Errorf("Expected %d series, got %d", expectedSeriesCount, seriesCount)
 	}
 }
+
 // TestLabelIndexesAreNonNegative verifies that the label column indexes stored in
 // ___cf_meta_index are always >= 0 for downsampled blocks.
 func TestLabelIndexesAreNonNegative(t *testing.T) {
@@ -346,7 +348,7 @@ func TestLabelIndexesAreNonNegative(t *testing.T) {
 	// Find and validate label indexes
 	bucketPath := filepath.Join(tempDir, "bucket")
 	labelFile := findLabelFile(t, bucketPath)
-	validateLabelIndexes(t, ctx, bkt, labelFile, 30)
+	validateLabelIndexes(ctx, t, bkt, labelFile, 30)
 }
 
 // TestLabelIndexesAreNonNegativeRegular verifies that the label column indexes stored in
@@ -392,7 +394,7 @@ func TestLabelIndexesAreNonNegativeRegular(t *testing.T) {
 	// Find and validate label indexes
 	bucketPath := filepath.Join(tempDir, "bucket")
 	labelFile := findLabelFile(t, bucketPath)
-	validateLabelIndexes(t, ctx, bkt, labelFile, 30)
+	validateLabelIndexes(ctx, t, bkt, labelFile, 30)
 }
 
 // decodeLabelColumnIndexHelper decodes the label column index from bytes
@@ -413,7 +415,7 @@ func decodeLabelColumnIndexHelper(b []byte) ([]int, error) {
 
 	// Read indexes
 	result := make([]int, 0, length)
-	for i := int64(0); i < length; i++ {
+	for i := range length {
 		val, n := binary.Varint(buf)
 		if n <= 0 {
 			return nil, fmt.Errorf("failed to read index %d", i)

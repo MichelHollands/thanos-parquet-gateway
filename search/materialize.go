@@ -599,7 +599,7 @@ func buildAggrChunkFromParquetData(aggrData map[thanos_downsample.AggrType][]byt
 		}
 
 		offset := 8
-		for j := uint64(0); j < numSamples; j++ {
+		for j := range numSamples {
 			if offset+16 > len(data) {
 				return nil, 0, 0, fmt.Errorf("insufficient data for sample %d in aggregate %d", j, aggrType)
 			}
