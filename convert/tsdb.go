@@ -153,7 +153,16 @@ func (rr *indexRowReader) readDownsampledRows(buf []parquet.Row) (int, error) {
 			}
 			rr.rowBuilder.Add(lc.ColumnIndex, parquet.ValueOf(l.Value))
 			// Store relative index within label columns for schema-independence
-			colIdxSlice = append(colIdxSlice, lc.ColumnIndex-schema.DownsampledColumnsBeforeLabels)
+			relIdx := lc.ColumnIndex - schema.DownsampledColumnsBeforeLabels
+			if relIdx < 0 {
+				rr.logger.Error("Invalid label column index (should not happen)",
+					slog.String("labelName", l.Name),
+					slog.String("colName", colName),
+					slog.Int("columnIndex", lc.ColumnIndex),
+					slog.Int("relativeIndex", relIdx))
+				return
+			}
+			colIdxSlice = append(colIdxSlice, relIdx)
 		})
 		rr.rowBuilder.Add(rr.labelIndexColumn, parquet.ValueOf(encoding.EncodeLabelColumnIndex(colIdxSlice)))
 		rr.rowBuilder.Add(rr.labelHashColumn, parquet.ValueOf(chkLbls.Hash()))
@@ -242,10 +251,22 @@ func (rr *indexRowReader) readNonDownsampledRows(buf []parquet.Row) (int, error)
 
 		chkLbls.Range(func(l labels.Label) {
 			colName := schema.LabelNameToColumn(l.Name)
-			lc, _ := rr.schema.Lookup(colName)
+			lc, ok := rr.schema.Lookup(colName)
+			if !ok {
+				return
+			}
 			rr.rowBuilder.Add(lc.ColumnIndex, parquet.ValueOf(l.Value))
 			// Store relative index within label columns for schema-independence
-			colIdxSlice = append(colIdxSlice, lc.ColumnIndex-schema.RegularColumnsBeforeLabels)
+			relIdx := lc.ColumnIndex - schema.RegularColumnsBeforeLabels
+			if relIdx < 0 {
+				rr.logger.Error("Invalid label column index (should not happen)",
+					slog.String("labelName", l.Name),
+					slog.String("colName", colName),
+					slog.Int("columnIndex", lc.ColumnIndex),
+					slog.Int("relativeIndex", relIdx))
+				return
+			}
+			colIdxSlice = append(colIdxSlice, relIdx)
 		})
 		rr.rowBuilder.Add(rr.labelIndexColumn, parquet.ValueOf(encoding.EncodeLabelColumnIndex(colIdxSlice)))
 		rr.rowBuilder.Add(rr.labelHashColumn, parquet.ValueOf(chkLbls.Hash()))

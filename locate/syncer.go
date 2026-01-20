@@ -219,6 +219,7 @@ func (s *Syncer) Sync(ctx context.Context, metas map[string]schema.Meta) error {
 
 	// add new blocks that we just loaded
 	maps.Copy(s.blocks, blocks)
+	s.log.Info("Sync completed", slog.Int("totalBlocks", len(s.blocks)), slog.Int("removedBlocks", len(blocksToRemove)), slog.Int("addedBlocks", len(blocks)))
 
 	s.cached = slices.Collect(maps.Values(s.blocks))
 	sort.Slice(s.cached, func(i, j int) bool {

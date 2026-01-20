@@ -7,6 +7,7 @@ package locate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -153,6 +154,11 @@ func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolut
 				for k := range workerC {
 					meta, err := readMetaFile(ctx, s.bkt, k, resolution)
 					if err != nil {
+						var metaFileErr *MetaNotFoundError
+						if errors.As(err, &metaFileErr) {
+							// no metafile for this resolution, skip
+							continue
+						}
 						metaC <- metaOrError{err: fmt.Errorf("unable to read meta file for %q: %w", k, err)}
 					} else {
 						metaC <- metaOrError{m: meta}
@@ -174,7 +180,7 @@ func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolut
 	nm := make(map[string]schema.Meta)
 	for m := range metaC {
 		if m.err != nil {
-			return fmt.Errorf("unable to read meta: %w", m.err)
+			return m.err
 		}
 		nm[metaKey(m.m.Name, resolution)] = m.m
 	}
@@ -204,11 +210,18 @@ func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolut
 	return nil
 }
 
+type MetaNotFoundError struct{}
+
+func (e *MetaNotFoundError) Error() string {
+	return "unable to read meta file"
+}
+
 func readMetaFile(ctx context.Context, bkt objstore.Bucket, name string, resolution downsample.Resolution) (schema.Meta, error) {
 	mfile := schema.MetaFileNameForBlock(name, resolution)
 	if _, err := bkt.Attributes(ctx, mfile); err != nil {
-		return schema.Meta{}, fmt.Errorf("unable to attr %s: %w", mfile, err)
+		return schema.Meta{}, &MetaNotFoundError{}
 	}
+
 	rdr, err := bkt.Get(ctx, mfile)
 	if err != nil {
 		return schema.Meta{}, fmt.Errorf("unable to get %s: %w", mfile, err)
@@ -217,12 +230,12 @@ func readMetaFile(ctx context.Context, bkt objstore.Bucket, name string, resolut
 
 	metaBytes, err := io.ReadAll(rdr)
 	if err != nil {
-		return schema.Meta{}, fmt.Errorf("unable to read %s: %w", mfile, err)
+		return schema.Meta{}, fmt.Errorf("unable to read %v: %w", mfile, err)
 	}
 
 	metapb := &metapb.Metadata{}
 	if err := proto.Unmarshal(metaBytes, metapb); err != nil {
-		return schema.Meta{}, fmt.Errorf("unable to read %s: %w", mfile, err)
+		return schema.Meta{}, fmt.Errorf("unable to unmarshal meta %s: %w", mfile, err)
 	}
 
 	// for version == 0

@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -88,17 +90,17 @@ func materializeSeries(
 		if hints.Func == "series" {
 			return nil
 		}
-		
+
 		var chks [][]chunks.Meta
 		var err error
-		
+
 		// Choose appropriate materialization based on resolution
 		if m.Meta.Resolution == downsample.ResolutionRaw {
 			chks, err = materializeChunks(ctx, m, rgi, mint, maxt, rr)
 		} else {
 			chks, err = materializeDownsampledChunks(ctx, m, rgi, mint, maxt, rr)
 		}
-		
+
 		if err != nil {
 			return fmt.Errorf("unable to materialize chunks: %w", err)
 		}
@@ -232,6 +234,7 @@ func materializeLabelsV1(ctx context.Context, h *storage.SelectHints, m SelectRe
 			return nil, fmt.Errorf("unable to to find label index column %q", schema.LabelIndexColumn)
 		}
 		cci := lc.ColumnIndex
+
 		cc := lrg.ColumnChunks()[cci]
 
 		colsIdxs, err := materializeLabelColumn(ctx, lrg, cc, rr)
@@ -240,10 +243,19 @@ func materializeLabelsV1(ctx context.Context, h *storage.SelectHints, m SelectRe
 		}
 
 		seen := make(map[string]struct{})
-		// Stored indexes are relative to the first label column (0-based).
-		// In the label file schema, there's only LabelIndexColumn before labels,
-		// so we add 1 to convert to label file column indexes.
-		const labelFileColumnOffset = 1
+		// Stored indexes are relative to label columns in the full schema (0-based, alphabetical).
+		// We need to map these to actual label file column positions.
+		// The label file has all label columns from the full schema (in same alphabetical order),
+		// so we can directly map: relative index N -> labelFileColumns[N]
+
+		// Collect label columns from label file schema (skip non-label columns)
+		labelFileColumns := make([]int, 0)
+		for i, col := range s.Columns() {
+			colName := col[0]
+			if strings.HasPrefix(colName, schema.LabelColumnPrefix) {
+				labelFileColumns = append(labelFileColumns, i)
+			}
+		}
 
 		for _, colsIdx := range colsIdxs {
 			key := yoloString(colsIdx.ByteArray())
@@ -253,8 +265,22 @@ func materializeLabelsV1(ctx context.Context, h *storage.SelectHints, m SelectRe
 					return nil, fmt.Errorf("unable to decode column index: %w", err)
 				}
 				for _, idx := range idxs {
-					// Add offset to convert from relative (0-based) to label file column index
-					colsMap[idx+labelFileColumnOffset] = &[]parquet.Value{}
+					// Skip invalid indexes (negative or out of bounds)
+					// These can occur in data written by buggy versions
+					if idx < 0 {
+						slog.WarnContext(ctx, "Skipping negative label index (corrupted data)",
+							"relative_index", idx)
+						continue
+					}
+					// Map relative index to label file column position
+					if idx < len(labelFileColumns) {
+						colsMap[labelFileColumns[idx]] = &[]parquet.Value{}
+					} else {
+						slog.WarnContext(ctx, "Label index out of bounds",
+							"relative_index", idx,
+							"labelFileColumns_len", len(labelFileColumns),
+							"labelFileColumns", labelFileColumns)
+					}
 				}
 				seen[key] = struct{}{}
 			}
@@ -264,6 +290,9 @@ func materializeLabelsV1(ctx context.Context, h *storage.SelectHints, m SelectRe
 	g, ctx := errgroup.WithContext(ctx)
 	for cci, v := range colsMap {
 		g.Go(func() error {
+			if cci >= len(lrg.ColumnChunks()) {
+				return fmt.Errorf("column index %d out of bounds (row group has %d columns)", cci, len(lrg.ColumnChunks()))
+			}
 			cc := lrg.ColumnChunks()[cci]
 			values, err := materializeLabelColumn(ctx, lrg, cc, rr)
 			if err != nil {
@@ -715,12 +744,20 @@ func materializeLabelNamesV1(ctx context.Context, meta LabelNamesReadMeta, rgi i
 
 	seen := make(map[string]struct{})
 	colIdxs := make(map[int]struct{})
-	
-	// Stored indexes are relative to the first label column (0-based).
-	// In the label file schema, there's only LabelIndexColumn before labels,
-	// so we add 1 to convert to label file column indexes.
-	const labelFileColumnOffset = 1
-	
+
+	// Stored indexes are relative to label columns in the full schema (0-based, alphabetical).
+	// Map these to actual label file column positions.
+
+	// Collect label columns from label file schema
+	s := meta.LabelPfile.Schema()
+	labelFileColumns := make([]int, 0)
+	for i, col := range s.Columns() {
+		colName := col[0]
+		if strings.HasPrefix(colName, schema.LabelColumnPrefix) {
+			labelFileColumns = append(labelFileColumns, i)
+		}
+	}
+
 	for _, colsIdx := range colsIdxs {
 		key := yoloString(colsIdx.ByteArray())
 		if _, ok := seen[key]; !ok {
@@ -729,14 +766,20 @@ func materializeLabelNamesV1(ctx context.Context, meta LabelNamesReadMeta, rgi i
 				return nil, annos, fmt.Errorf("materializer failed to decode column index: %w", err)
 			}
 			for _, idx := range idxs {
-				// Add offset to convert from relative (0-based) to label file column index
-				colIdxs[idx+labelFileColumnOffset] = struct{}{}
+				// Skip invalid indexes (negative or out of bounds)
+				if idx < 0 {
+					continue
+				}
+				// Map relative index to label file column position
+				if idx < len(labelFileColumns) {
+					colIdxs[labelFileColumns[idx]] = struct{}{}
+				}
 			}
 			seen[key] = struct{}{}
 		}
 	}
 
-	cols := meta.LabelPfile.Schema().Columns()
+	cols := s.Columns()
 
 	res := make([]string, 0, len(colIdxs))
 	for k := range colIdxs {
