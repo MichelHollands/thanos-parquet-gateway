@@ -78,6 +78,8 @@ func (s *Discoverer) Metas() map[string]schema.Meta {
 	res := make(map[string]schema.Meta, len(s.metas))
 	maps.Copy(res, s.metas)
 
+	s.log.Debug("Returning metas", slog.Int("count", len(res)))
+
 	return res
 }
 
@@ -101,10 +103,12 @@ func (s *Discoverer) DiscoverAll(ctx context.Context) error {
 func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolution) error {
 	m := make(map[string][]string)
 	err := s.bkt.Iter(ctx, "", func(n string) error {
+		s.log.Debug("Discovered object in bucket", slog.String("name", n))
 		id, file, ok := schema.SplitBlockPath(n)
 		if !ok {
 			return nil
 		}
+		s.log.Debug("Appending ID", slog.String("id", id), slog.String("file", file))
 		m[id] = append(m[id], file)
 		return nil
 	}, objstore.WithRecursiveIter())
@@ -137,7 +141,7 @@ func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolut
 				}
 				key := metaKey(k, resolution)
 				if _, ok := s.metas[key]; ok {
-					// we already got the block
+					s.log.Debug("Skipping already discovered block", slog.String("key", key))
 					continue
 				}
 				workerC <- k
@@ -188,10 +192,16 @@ func (s *Discoverer) Discover(ctx context.Context, resolution downsample.Resolut
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.log.Debug("Discovered metas", slog.Int("count", len(nm)), slog.String("resolution", resolution.String()))
+
 	maps.Copy(s.metas, nm)
 
-	// delete metas that are no longer in the bucket
-	maps.DeleteFunc(s.metas, func(k string, _ schema.Meta) bool {
+	// delete metas that are no longer in the bucket for this resolution
+	maps.DeleteFunc(s.metas, func(k string, v schema.Meta) bool {
+		// Only delete metas for the current resolution being discovered
+		if v.Resolution != resolution {
+			return false
+		}
 		_, ok := am[k]
 		return !ok
 	})

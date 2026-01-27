@@ -129,6 +129,8 @@ func (s *Syncer) Blocks() []*db.Block {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.log.Debug("Blocks in Syncer", slog.Int("totalBlocks", len(s.blocks)))
+
 	return s.filterBlocks(s.cached)
 }
 
@@ -136,6 +138,17 @@ func (s *Syncer) Sync(ctx context.Context, metas map[string]schema.Meta) error {
 	type blockOrError struct {
 		blk *db.Block
 		err error
+	}
+
+	s.log.Debug("Metas discovered", slog.Int("totalMetas", len(metas)))
+	for k, v := range metas {
+		s.log.Debug("Meta discovered",
+			slog.String("key name", k),
+			slog.String("name", v.Name),
+			slog.Int64("mint", v.Mint),
+			slog.Int64("maxt", v.Maxt),
+			slog.String("resolution", v.Resolution.String()),
+		)
 	}
 
 	blkC := make(chan blockOrError)

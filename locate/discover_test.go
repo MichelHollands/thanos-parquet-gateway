@@ -26,10 +26,13 @@ import (
 	"github.com/thanos-io/objstore/providers/filesystem"
 	"github.com/thanos-io/thanos/pkg/block/metadata"
 	"go.uber.org/goleak"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/thanos-io/thanos-parquet-gateway/convert"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
+	"github.com/thanos-io/thanos-parquet-gateway/proto/metapb"
+	"github.com/thanos-io/thanos-parquet-gateway/schema"
 )
 
 func TestMain(m *testing.M) {
@@ -43,7 +46,8 @@ func TestDiscoverer(t *testing.T) {
 		if err != nil {
 			tt.Fatalf("unable to create bucket: %s", err)
 		}
-		discoverer := NewDiscoverer(bkt, nil)
+		logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		discoverer := NewDiscoverer(bkt, logger)
 
 		d := util.NewDate(1970, time.January, 1)
 		if err := createBlockForDay(ctx, tt, bkt, d); err != nil {
@@ -211,6 +215,118 @@ func TestTSDBDiscoverer(t *testing.T) {
 	})
 }
 
+func TestDiscoverer_MultipleResolutions(t *testing.T) {
+	t.Run("Discover returns blocks for different resolutions of same date", func(tt *testing.T) {
+		ctx := tt.Context()
+		bkt, err := filesystem.NewBucket(tt.TempDir())
+		if err != nil {
+			tt.Fatalf("unable to create bucket: %s", err)
+		}
+
+		logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		d := util.NewDate(1970, time.January, 1)
+
+		// Create raw resolution block
+		if err := createBlockForDayWithResolution(ctx, tt, bkt, d, downsample.ResolutionRaw); err != nil {
+			tt.Fatalf("unable to create raw block for day: %s", err)
+		}
+
+		// Now manually copy the raw block's files and create a 1h meta to simulate
+		// a 1h resolution block for the same date
+		blockName := "1970/01/01"
+
+		// Copy shard files from raw to 1h
+		rawShardFile := schema.LabelsPfileNameForShard(blockName, 0, downsample.ResolutionRaw)
+		onehShardFile := schema.LabelsPfileNameForShard(blockName, 0, downsample.Resolution1h)
+
+		data, err := bkt.Get(ctx, rawShardFile)
+		if err != nil {
+			tt.Fatalf("unable to read raw shard file: %s", err)
+		}
+		shardData, err := io.ReadAll(data)
+		data.Close()
+		if err != nil {
+			tt.Fatalf("unable to read shard data: %s", err)
+		}
+
+		if err := bkt.Upload(ctx, onehShardFile, bytes.NewReader(shardData)); err != nil {
+			tt.Fatalf("unable to upload 1h shard file: %s", err)
+		}
+
+		// Read and modify the meta file for 1h resolution
+		rawMetaFile := schema.MetaFileNameForBlock(blockName, downsample.ResolutionRaw)
+		metaData, err := bkt.Get(ctx, rawMetaFile)
+		if err != nil {
+			tt.Fatalf("unable to read raw meta file: %s", err)
+		}
+		metaBytes, err := io.ReadAll(metaData)
+		metaData.Close()
+		if err != nil {
+			tt.Fatalf("unable to read meta data: %s", err)
+		}
+
+		var meta metapb.Metadata
+		if err := proto.Unmarshal(metaBytes, &meta); err != nil {
+			tt.Fatalf("unable to decode meta: %s", err)
+		}
+
+		// Write 1h meta file (just copy the raw meta, both will have the same data
+		// but different meta file names which is what matters for discovery)
+		onehMetaFile := schema.MetaFileNameForBlock(blockName, downsample.Resolution1h)
+		if err := bkt.Upload(ctx, onehMetaFile, bytes.NewReader(metaBytes)); err != nil {
+			tt.Fatalf("unable to upload 1h meta file: %s", err)
+		}
+
+		// Verify both meta files exist
+		exists, err := bkt.Exists(ctx, rawMetaFile)
+		if err != nil || !exists {
+			tt.Fatalf("raw meta file doesn't exist: %v", err)
+		}
+		exists, err = bkt.Exists(ctx, onehMetaFile)
+		if err != nil || !exists {
+			tt.Fatalf("1h meta file doesn't exist: %v", err)
+		}
+
+		// Now discover both resolutions using DiscoverAll
+		discoverer := NewDiscoverer(bkt, logger)
+		tt.Logf("Discovering all resolutions...")
+		if err := discoverer.DiscoverAll(ctx); err != nil {
+			tt.Fatalf("unable to discover all blocks: %s", err)
+		}
+
+		metas := discoverer.Metas()
+		tt.Logf("After DiscoverAll: %+v", slices.Sorted(maps.Keys(metas)))
+
+		// Verify both blocks were discovered
+		expectedKeys := []string{"1970/01/01@1h", "1970/01/01@raw"}
+		got := slices.Sorted(maps.Keys(metas))
+
+		if !slices.Equal(got, expectedKeys) {
+			tt.Errorf("expected: %+v, got: %+v", expectedKeys, got)
+		}
+
+		// Verify both blocks have the correct resolution
+		rawKey := "1970/01/01@raw"
+		onehKey := "1970/01/01@1h"
+
+		rawMeta, ok := metas[rawKey]
+		if !ok {
+			tt.Fatalf("raw block not found in metas")
+		}
+		if rawMeta.Resolution != downsample.ResolutionRaw {
+			tt.Errorf("expected raw resolution, got: %s", rawMeta.Resolution.String())
+		}
+
+		onehMeta, ok := metas[onehKey]
+		if !ok {
+			tt.Fatalf("1h block not found in metas")
+		}
+		if onehMeta.Resolution != downsample.Resolution1h {
+			tt.Errorf("expected 1h resolution, got: %s", onehMeta.Resolution.String())
+		}
+	})
+}
+
 func TestDiscoverer_PartitionBlocks(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -244,9 +360,8 @@ func TestDiscoverer_PartitionBlocks(t *testing.T) {
 			if err != nil {
 				tt.Fatalf("unable to create bucket: %s", err)
 			}
-			discoverer := NewDiscoverer(bkt, nil)
-
-			// Create daily blocks
+			logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			discoverer := NewDiscoverer(bkt, logger)
 			for _, d := range tc.dailyDates {
 				if err := createBlockForDay(ctx, tt, bkt, d); err != nil {
 					tt.Fatalf("unable to create block for day: %s", err)
@@ -295,6 +410,10 @@ func createBlockForPartition(ctx context.Context, t *testing.T, bkt objstore.Buc
 }
 
 func createBlockForDay(ctx context.Context, t *testing.T, bkt objstore.Bucket, d util.Date) error {
+	return createBlockForDayWithResolution(ctx, t, bkt, d, downsample.ResolutionRaw)
+}
+
+func createBlockForDayWithResolution(ctx context.Context, t *testing.T, bkt objstore.Bucket, d util.Date, resolution downsample.Resolution) error {
 	st := teststorage.New(t)
 	t.Cleanup(func() { _ = st.Close() })
 
@@ -307,7 +426,8 @@ func createBlockForDay(ctx context.Context, t *testing.T, bkt objstore.Bucket, d
 	}
 
 	h := st.Head()
-	if err := convert.ConvertTSDBBlock(ctx, logger, "", bkt, d, nil, []convert.Convertible{&convert.HeadBlock{Head: h}}); err != nil {
+	opts := []convert.ConvertOption{convert.Resolution(resolution)}
+	if err := convert.ConvertTSDBBlock(ctx, logger, "", bkt, d, nil, []convert.Convertible{&convert.HeadBlock{Head: h}}, opts...); err != nil {
 		return fmt.Errorf("unable to convert blocks: %s", err)
 	}
 	return nil
