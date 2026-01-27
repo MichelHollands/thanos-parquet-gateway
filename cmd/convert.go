@@ -268,6 +268,7 @@ func newDiscoverers(
 		locate.TSDBMetaConcurrency(tsdbOpts.discoveryConcurrency),
 		locate.TSDBMinBlockAge(tsdbOpts.discoveryMinBlockAge),
 		locate.TSDBMatchExternalLabels(tsdbOpts.externalLabelMatchers...),
+		locate.TSDBUseResolution(tsdbOpts.resolution),
 	)
 	parquetDiscoverer := locate.NewDiscoverer(
 		parquetBkt,
