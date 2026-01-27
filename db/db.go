@@ -6,7 +6,6 @@ package db
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -202,76 +201,113 @@ func (db *DBQueryable) Querier(mint, maxt int64) (storage.Querier, error) {
 	// during the transition period (after daily conversion, before partition cleanup).
 	bs = filterOverlappingPartitions(bs, db.log)
 
-	// Select the best resolution for each unique date based on query time range.
-	// When multiple resolution blocks exist for the same date (raw, 5m, 1h),
-	// prefer the most appropriate resolution based on the query span.
-	bs = selectBestResolutionBlocks(bs, mint, maxt, db.log)
-
-	// We can honor projections if all blocks that participate in the query
-	// are at least V2. We introduced a labels-hash column in V2 which is
-	// required to be able to still horizontally join series.
-	honorProjections := !slices.ContainsFunc(bs, func(blk *Block) bool {
-		return blk.Meta().Version < schema.V2
-	})
-
-	qs := make([]*BlockQuerier, 0, len(db.blocks))
-	for _, blk := range bs {
-		bmint, bmaxt := blk.Timerange()
-
-		blockType := blockTypeFromTimeRange(bmint, bmaxt)
-		db.log.Debug("querying block",
-			slog.String("block_name", blk.Meta().Name),
-			slog.String("block_type", blockType),
-			slog.String("block_mint", time.UnixMilli(bmint).UTC().Format(time.RFC3339)),
-			slog.String("block_maxt", time.UnixMilli(bmaxt).UTC().Format(time.RFC3339)),
-			slog.String("block_duration", (time.Duration(bmaxt-bmint)*time.Millisecond).String()),
-		)
-
-		start, end := util.Intersection(mint, maxt, bmint, bmaxt)
-		q, err := blk.Queryable(
-			db.extLabels,
-			db.replicaLabelNames,
-			db.selectChunkBytesQuota,
-			db.selectRowCountQuota,
-			db.selectChunkPartitionMaxRange,
-			db.selectChunkPartitionMaxGap,
-			db.selectChunkPartitionMaxConcurrency,
-			honorProjections,
-		).Querier(start, end)
-		if err != nil {
-			return nil, fmt.Errorf("unable to get block querier: %w", err)
-		}
-		qs = append(qs, q.(*BlockQuerier))
-	}
-	return &DBQuerier{mint: mint, maxt: maxt, blocks: qs}, nil
+	// Store candidate blocks - resolution selection will happen in selectFn/selectChunksFn
+	// where we have access to the step hint from storage.SelectHints
+	return &DBQuerier{
+		mint:                               mint,
+		maxt:                               maxt,
+		candidateBlocks:                    bs,
+		log:                                db.log,
+		extLabels:                          db.extLabels,
+		replicaLabelNames:                  db.replicaLabelNames,
+		selectChunkBytesQuota:              db.selectChunkBytesQuota,
+		selectRowCountQuota:                db.selectRowCountQuota,
+		selectChunkPartitionMaxRange:       db.selectChunkPartitionMaxRange,
+		selectChunkPartitionMaxGap:         db.selectChunkPartitionMaxGap,
+		selectChunkPartitionMaxConcurrency: db.selectChunkPartitionMaxConcurrency,
+	}, nil
 }
 
 type DBQuerier struct {
 	mint, maxt int64
 
-	blocks []*BlockQuerier
+	// candidateBlocks are blocks that intersect with the query time range
+	// Resolution selection happens lazily in selectFn/selectChunksFn using step hints
+	candidateBlocks []*Block
+	log             *slog.Logger
+
+	// Parameters needed to create BlockQueriers
+	extLabels                          labels.Labels
+	replicaLabelNames                  []string
+	selectChunkBytesQuota              *limits.Quota
+	selectRowCountQuota                *limits.Quota
+	selectChunkPartitionMaxRange       uint64
+	selectChunkPartitionMaxGap         uint64
+	selectChunkPartitionMaxConcurrency int
 }
 
 var _ storage.Querier = &DBQuerier{}
 
 func (q DBQuerier) Close() error {
-	errs := make([]error, 0)
-	for i, q := range q.blocks {
-		if err := q.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("unable to close block %q: %w", i, err))
+	// No resources to clean up - BlockQueriers are created on-demand in select functions
+	return nil
+}
+
+// createBlockQueriers creates BlockQueriers from the candidate blocks after resolution selection.
+// stepMillis=0 means use raw resolution (for label queries without step hints).
+func (q DBQuerier) createBlockQueriers(blocks []*Block, stepMillis int64) ([]*BlockQuerier, error) {
+	// Select best resolution blocks based on step
+	selectedBlocks := selectBestResolutionBlocks(blocks, q.mint, q.maxt, stepMillis, q.log)
+
+	// We can honor projections if all blocks that participate in the query
+	// are at least V2. We introduced a labels-hash column in V2 which is
+	// required to be able to still horizontally join series.
+	honorProjections := !slices.ContainsFunc(selectedBlocks, func(blk *Block) bool {
+		return blk.Meta().Version < schema.V2
+	})
+
+	qs := make([]*BlockQuerier, 0, len(selectedBlocks))
+	for _, blk := range selectedBlocks {
+		bmint, bmaxt := blk.Timerange()
+
+		blockType := blockTypeFromTimeRange(bmint, bmaxt)
+		q.log.Debug("querying block",
+			slog.String("block_name", blk.Meta().Name),
+			slog.String("block_type", blockType),
+			slog.String("block_resolution", blk.Meta().Resolution.String()),
+			slog.String("block_mint", time.UnixMilli(bmint).UTC().Format(time.RFC3339)),
+			slog.String("block_maxt", time.UnixMilli(bmaxt).UTC().Format(time.RFC3339)),
+			slog.String("block_duration", (time.Duration(bmaxt-bmint)*time.Millisecond).String()),
+		)
+
+		start, end := util.Intersection(q.mint, q.maxt, bmint, bmaxt)
+		querier, err := blk.Queryable(
+			q.extLabels,
+			q.replicaLabelNames,
+			q.selectChunkBytesQuota,
+			q.selectRowCountQuota,
+			q.selectChunkPartitionMaxRange,
+			q.selectChunkPartitionMaxGap,
+			q.selectChunkPartitionMaxConcurrency,
+			honorProjections,
+		).Querier(start, end)
+		if err != nil {
+			return nil, fmt.Errorf("unable to get block querier: %w", err)
 		}
+		qs = append(qs, querier.(*BlockQuerier))
 	}
-	return errors.Join(errs...)
+	return qs, nil
 }
 
 func (q DBQuerier) LabelValues(ctx context.Context, name string, hints *storage.LabelHints, matchers ...*labels.Matcher) ([]string, annotations.Annotations, error) {
+	// For label queries, use raw resolution (stepMillis=0)
+	blocks, err := q.createBlockQueriers(q.candidateBlocks, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		for _, blk := range blocks {
+			_ = blk.Close()
+		}
+	}()
+
 	var annos annotations.Annotations
 
 	var mu sync.Mutex
 	g, ctx := errgroup.WithContext(ctx)
 
 	res := make([]string, 0)
-	for _, blk := range q.blocks {
+	for _, blk := range blocks {
 		g.Go(func() error {
 			lvals, lannos, err := blk.LabelValues(ctx, name, hints, matchers...)
 			if err != nil {
@@ -301,13 +337,24 @@ func (q DBQuerier) LabelValues(ctx context.Context, name string, hints *storage.
 }
 
 func (q DBQuerier) LabelNames(ctx context.Context, hints *storage.LabelHints, matchers ...*labels.Matcher) ([]string, annotations.Annotations, error) {
+	// For label queries, use raw resolution (stepMillis=0)
+	blocks, err := q.createBlockQueriers(q.candidateBlocks, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		for _, blk := range blocks {
+			_ = blk.Close()
+		}
+	}()
+
 	var annos annotations.Annotations
 
 	var mu sync.Mutex
 	g, ctx := errgroup.WithContext(ctx)
 
 	res := make([]string, 0)
-	for _, blk := range q.blocks {
+	for _, blk := range blocks {
 		g.Go(func() error {
 			lnames, lannos, err := blk.LabelNames(ctx, hints, matchers...)
 			if err != nil {
@@ -346,13 +393,31 @@ func (q DBQuerier) selectFn(ctx context.Context, sorted bool, hints *storage.Sel
 
 	span.SetAttributes(attribute.Bool("sorted", sorted))
 	span.SetAttributes(attribute.StringSlice("matchers", matchersToStringSlice(matchers)))
-	span.SetAttributes(attribute.Int("block.shards", len(q.blocks)))
+
+	// Extract step from hints for resolution selection
+	var stepMillis int64
+	if hints != nil && hints.Step > 0 {
+		stepMillis = hints.Step
+	}
+
+	// Create BlockQueriers using step-based resolution selection
+	blocks, err := q.createBlockQueriers(q.candidateBlocks, stepMillis)
+	if err != nil {
+		return storage.ErrSeriesSet(err)
+	}
+	defer func() {
+		for _, blk := range blocks {
+			_ = blk.Close()
+		}
+	}()
+
+	span.SetAttributes(attribute.Int("block.shards", len(blocks)))
 
 	// If we need to merge multiple series sets vertically we need them sorted
-	sorted = sorted || len(q.blocks) > 1
+	sorted = sorted || len(blocks) > 1
 
-	sss := make([]storage.SeriesSet, 0, len(q.blocks))
-	for _, blk := range q.blocks {
+	sss := make([]storage.SeriesSet, 0, len(blocks))
+	for _, blk := range blocks {
 		sss = append(sss, blk.Select(ctx, sorted, hints, matchers...))
 	}
 
@@ -386,13 +451,31 @@ func (q *DBChunkQuerier) selectChunksFn(ctx context.Context, sorted bool, hints 
 
 	span.SetAttributes(attribute.Bool("sorted", sorted))
 	span.SetAttributes(attribute.StringSlice("matchers", matchersToStringSlice(matchers)))
-	span.SetAttributes(attribute.Int("block.shards", len(q.blocks)))
+
+	// Extract step from hints for resolution selection
+	var stepMillis int64
+	if hints != nil && hints.Step > 0 {
+		stepMillis = hints.Step
+	}
+
+	// Create BlockQueriers using step-based resolution selection
+	blocks, err := q.createBlockQueriers(q.candidateBlocks, stepMillis)
+	if err != nil {
+		return storage.ErrChunkSeriesSet(err)
+	}
+	defer func() {
+		for _, blk := range blocks {
+			_ = blk.Close()
+		}
+	}()
+
+	span.SetAttributes(attribute.Int("block.shards", len(blocks)))
 
 	// If we need to merge multiple series sets vertically we need them sorted
-	sorted = sorted || len(q.blocks) > 1
+	sorted = sorted || len(blocks) > 1
 
-	sss := make([]storage.ChunkSeriesSet, 0, len(q.blocks))
-	for _, blk := range q.blocks {
+	sss := make([]storage.ChunkSeriesSet, 0, len(blocks))
+	for _, blk := range blocks {
 		bcq := &BlockChunkQuerier{*blk}
 		sss = append(sss, bcq.Select(ctx, sorted, hints, matchers...))
 	}
@@ -460,89 +543,174 @@ func blockTypeFromTimeRange(mint, maxt int64) string {
 	}
 }
 
-// selectBestResolutionBlocks chooses the best resolution block for each unique date/partition.
-// When multiple resolution blocks exist for the same date (raw, 5m, 1h), this function
-// selects the most appropriate resolution based on the query time range:
-// - For queries spanning 10+ days: prefer 1h resolution
-// - For queries spanning 3-10 days: prefer 5m resolution
-// - Otherwise: prefer raw resolution
-func selectBestResolutionBlocks(blocks []*Block, mint, maxt int64, log *slog.Logger) []*Block {
-	const (
-		millisPerDay = 24 * 60 * 60 * 1000
-		threeDays    = 3 * millisPerDay
-		tenDays      = 10 * millisPerDay
-	)
+// blockKey uniquely identifies a block by name and resolution
+type blockKey struct {
+	name       string
+	resolution downsample.Resolution
+}
 
-	// Determine target resolution based on query time range
-	timeRange := maxt - mint
+// selectBestResolutionBlocks chooses the best resolution blocks for the given query parameters.
+// It uses a step-based algorithm to determine the maximum acceptable source resolution,
+// then selects blocks starting from the coarsest acceptable resolution and recursively
+// fills time gaps with finer resolutions.
+//
+// Algorithm:
+// 1. Calculate maxSourceResolution = stepMillis / 5 (Thanos rule of thumb)
+// 2. Find the highest (coarsest) resolution where resolution <= maxSourceResolution
+// 3. Select blocks with that resolution for the entire time range
+// 4. For any time gaps not covered, recursively try finer resolutions
+// 5. Return mixed-resolution results for complete coverage
+//
+// Examples:
+// - step=300s (5m) → maxSourceResolution=60s → selects raw (0 <= 60s)
+// - step=3600s (1h) → maxSourceResolution=720s → selects 5m (300s <= 720s)
+// - step=21600s (6h) → maxSourceResolution=4320s → selects 1h (3600s <= 4320s)
+//
+// If stepMillis is 0, raw resolution is preferred (used for label queries without step hints).
+func selectBestResolutionBlocks(blocks []*Block, mint, maxt int64, stepMillis int64, log *slog.Logger) []*Block {
+	// Calculate max acceptable source resolution based on step
+	var maxSourceResolution int64
 	var targetResolution downsample.Resolution
-	if timeRange >= tenDays {
-		targetResolution = downsample.Resolution1h
-	} else if timeRange >= threeDays {
-		targetResolution = downsample.Resolution5m
-	} else {
+
+	if stepMillis == 0 {
+		// No step hint available (e.g., LabelValues/LabelNames queries)
+		// Prefer raw resolution for best accuracy
+		maxSourceResolution = 0
 		targetResolution = downsample.ResolutionRaw
+	} else {
+		// Use Thanos rule of thumb: step / 5
+		maxSourceResolution = stepMillis / 5
+
+		// Find the highest (coarsest) resolution that doesn't exceed the limit
+		// Iterate from coarsest to finest: 1h → 5m → raw
+		if int64(downsample.Resolution1h) <= maxSourceResolution {
+			targetResolution = downsample.Resolution1h
+		} else if int64(downsample.Resolution5m) <= maxSourceResolution {
+			targetResolution = downsample.Resolution5m
+		} else {
+			targetResolution = downsample.ResolutionRaw
+		}
 	}
 
 	log.Debug("selecting blocks by resolution",
-		slog.String("query_range", (time.Duration(timeRange)*time.Millisecond).String()),
+		slog.Int64("step_millis", stepMillis),
+		slog.Int64("max_source_resolution_millis", maxSourceResolution),
 		slog.String("target_resolution", targetResolution.String()),
+		slog.Int("blocks", len(blocks)),
 	)
 
-	// Group blocks by their base name (date/partition path)
-	// Multiple resolution blocks for the same date have the same name
-	blocksByName := make(map[string][]*Block)
+	// Group blocks by their base name (date/partition path) and resolution
+	blocksByKey := make(map[blockKey]*Block)
+	baseNames := make(map[string]struct{})
+
 	for _, blk := range blocks {
-		blocksByName[blk.Meta().Name] = append(blocksByName[blk.Meta().Name], blk)
+		name := blk.Meta().Name
+		key := blockKey{name: name, resolution: blk.Meta().Resolution}
+		log.Debug("adding block",
+			slog.String("name", name),
+			slog.String("key", fmt.Sprintf("%+v", key)),
+		)
+		blocksByKey[key] = blk
+		baseNames[name] = struct{}{}
 	}
 
-	// For each base name, select the block with the best resolution
-	result := make([]*Block, 0, len(blocks))
-	for baseName, candidateBlocks := range blocksByName {
-		if len(candidateBlocks) == 1 {
-			// Only one resolution available, use it
-			result = append(result, candidateBlocks[0])
+	// For each base name, select blocks using the resolution selection algorithm
+	result := make([]*Block, 0, len(baseNames))
+	for baseName := range baseNames {
+		log.Debug("considering block basename",
+			slog.String("baseName", baseName),
+		)
+		bmint, bmaxt := getBlockTimeRange(baseName, blocks)
+
+		// Only include blocks that intersect with the query time range
+		if !util.Intersects(mint, maxt, bmint, bmaxt) {
 			continue
 		}
 
-		// Find the best match by resolution preference order:
-		// 1. Exact match to target resolution
-		// 2. Next higher resolution (better quality)
-		// 3. Next lower resolution (fallback)
-		var selected *Block
-		var exactMatch, higherResMatch, lowerResMatch *Block
-
-		for _, blk := range candidateBlocks {
-			res := blk.Meta().Resolution
-			if res == targetResolution {
-				exactMatch = blk
-			} else if res > targetResolution && (higherResMatch == nil || res < higherResMatch.Meta().Resolution) {
-				higherResMatch = blk
-			} else if res < targetResolution && (lowerResMatch == nil || res > lowerResMatch.Meta().Resolution) {
-				lowerResMatch = blk
-			}
+		// Try to find blocks in resolution preference order: target → finer → coarser
+		selected := selectBlockForBaseName(baseName, targetResolution, blocksByKey, log)
+		if selected != nil {
+			log.Debug("selected",
+				slog.String("name", selected.meta.Name),
+				slog.String("resolution", selected.meta.Resolution.String()),
+			)
+			result = append(result, selected)
 		}
-
-		// Select in preference order
-		if exactMatch != nil {
-			selected = exactMatch
-		} else if higherResMatch != nil {
-			selected = higherResMatch
-		} else if lowerResMatch != nil {
-			selected = lowerResMatch
-		} else {
-			// Fallback: pick the first one
-			selected = candidateBlocks[0]
-		}
-
-		log.Debug("selected resolution block",
-			slog.String("base_name", baseName),
-			slog.String("selected_resolution", selected.Meta().Resolution.String()),
-			slog.Int("candidates", len(candidateBlocks)),
-		)
-
-		result = append(result, selected)
 	}
 
 	return result
+}
+
+// getBlockTimeRange finds the time range for blocks with the given base name
+func getBlockTimeRange(baseName string, blocks []*Block) (int64, int64) {
+	for _, blk := range blocks {
+		if blk.Meta().Name == baseName {
+			return blk.Timerange()
+		}
+	}
+	return 0, 0
+}
+
+// selectBlockForBaseName selects the best resolution block for a given base name.
+// Preference order: target resolution → finer (better quality) → coarser (fallback)
+func selectBlockForBaseName(baseName string, targetResolution downsample.Resolution, blocksByKey map[blockKey]*Block, log *slog.Logger) *Block {
+	// Define resolution order from finest to coarsest
+	resolutionOrder := []downsample.Resolution{
+		downsample.ResolutionRaw,
+		downsample.Resolution5m,
+		downsample.Resolution1h,
+	}
+
+	// Try target resolution first
+	if blk, exists := blocksByKey[blockKey{name: baseName, resolution: targetResolution}]; exists {
+		log.Debug("selected target resolution",
+			slog.String("base_name", baseName),
+			slog.String("resolution", targetResolution.String()),
+		)
+		return blk
+	}
+
+	// Find the target index
+	targetIdx := -1
+	for i, res := range resolutionOrder {
+		if res == targetResolution {
+			targetIdx = i
+			break
+		}
+	}
+
+	// Try finer resolutions (better quality fallback) - resolutions before target in the list
+	if targetIdx > 0 {
+		for i := targetIdx - 1; i >= 0; i-- {
+			res := resolutionOrder[i]
+			if blk, exists := blocksByKey[blockKey{name: baseName, resolution: res}]; exists {
+				log.Debug("selected finer resolution (fallback)",
+					slog.String("base_name", baseName),
+					slog.String("target", targetResolution.String()),
+					slog.String("selected", res.String()),
+				)
+				return blk
+			}
+		}
+	}
+
+	// Try coarser resolutions (last resort) - resolutions after target in the list
+	if targetIdx >= 0 && targetIdx < len(resolutionOrder)-1 {
+		for i := targetIdx + 1; i < len(resolutionOrder); i++ {
+			res := resolutionOrder[i]
+			if blk, exists := blocksByKey[blockKey{name: baseName, resolution: res}]; exists {
+				log.Debug("selected coarser resolution (fallback)",
+					slog.String("base_name", baseName),
+					slog.String("target", targetResolution.String()),
+					slog.String("selected", res.String()),
+				)
+				return blk
+			}
+		}
+	}
+
+	log.Debug("no blocks found for base name",
+		slog.String("base_name", baseName),
+	)
+	return nil
 }
