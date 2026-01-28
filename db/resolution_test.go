@@ -207,6 +207,125 @@ func TestSelectBestResolutionBlocks_StepBased(t *testing.T) {
 	}
 }
 
+func TestCreateBlockQueriers_TimeIntersection(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	// Create blocks spanning different days
+	// Day 1: 0 - 86399999ms (Jan 1, maxt exclusive means up to but not including 86400000)
+	// Day 2: 86400000 - 172799999ms (Jan 2)
+	// Day 3: 172800000 - 259199999ms (Jan 3)
+	const millisPerDay = int64(24 * 60 * 60 * 1000)
+
+	blocks := []*Block{
+		{meta: schema.Meta{
+			Name:       "2024/01/01",
+			Resolution: downsample.ResolutionRaw,
+			Version:    schema.V2,
+			Mint:       0,
+			Maxt:       millisPerDay - 1, // Last millisecond of day 1
+		}},
+		{meta: schema.Meta{
+			Name:       "2024/01/02",
+			Resolution: downsample.ResolutionRaw,
+			Version:    schema.V2,
+			Mint:       millisPerDay,
+			Maxt:       2*millisPerDay - 1, // Last millisecond of day 2
+		}},
+		{meta: schema.Meta{
+			Name:       "2024/01/03",
+			Resolution: downsample.ResolutionRaw,
+			Version:    schema.V2,
+			Mint:       2 * millisPerDay,
+			Maxt:       3*millisPerDay - 1, // Last millisecond of day 3
+		}},
+	}
+
+	tests := []struct {
+		name          string
+		queryMint     int64
+		queryMaxt     int64
+		stepMillis    int64
+		expectedCount int
+		expectedNames []string
+	}{
+		{
+			name:          "query only day 2, should get 1 block",
+			queryMint:     millisPerDay,
+			queryMaxt:     2*millisPerDay - 1,
+			stepMillis:    60000, // 1 minute step
+			expectedCount: 1,
+			expectedNames: []string{"2024/01/02"},
+		},
+		{
+			name:          "query spans day 1 and 2, should get 2 blocks",
+			queryMint:     millisPerDay / 2,                  // middle of day 1
+			queryMaxt:     millisPerDay + (millisPerDay / 2), // middle of day 2
+			stepMillis:    60000,
+			expectedCount: 2,
+			expectedNames: []string{"2024/01/01", "2024/01/02"},
+		},
+		{
+			name:          "query all 3 days, should get 3 blocks",
+			queryMint:     0,
+			queryMaxt:     3*millisPerDay - 1,
+			stepMillis:    60000,
+			expectedCount: 3,
+			expectedNames: []string{"2024/01/01", "2024/01/02", "2024/01/03"},
+		},
+		{
+			name:          "query before all blocks, should get 0 blocks",
+			queryMint:     -2 * millisPerDay,
+			queryMaxt:     -1,
+			stepMillis:    60000,
+			expectedCount: 0,
+			expectedNames: []string{},
+		},
+		{
+			name:          "query after all blocks, should get 0 blocks",
+			queryMint:     4 * millisPerDay,
+			queryMaxt:     5*millisPerDay - 1,
+			stepMillis:    60000,
+			expectedCount: 0,
+			expectedNames: []string{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// selectBestResolutionBlocks does the primary time filtering
+			selectedBlocks := selectBestResolutionBlocks(blocks, tc.queryMint, tc.queryMaxt, tc.stepMillis, log)
+
+			if len(selectedBlocks) != tc.expectedCount {
+				t.Errorf("expected %d blocks selected, got %d", tc.expectedCount, len(selectedBlocks))
+			}
+
+			// Verify the correct blocks were selected
+			actualNames := make([]string, 0, len(selectedBlocks))
+			for _, blk := range selectedBlocks {
+				actualNames = append(actualNames, blk.Meta().Name)
+			}
+
+			if len(actualNames) != len(tc.expectedNames) {
+				t.Errorf("expected blocks %v, got %v", tc.expectedNames, actualNames)
+			}
+
+			// Check that all expected names are present (order doesn't matter)
+			for _, expectedName := range tc.expectedNames {
+				found := false
+				for _, actualName := range actualNames {
+					if actualName == expectedName {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("expected block %s not found in results %v", expectedName, actualNames)
+				}
+			}
+		})
+	}
+}
+
 // createMockBlocksWithTimeRanges creates mock blocks for testing with proper time ranges.
 // Each block is assigned a time range based on its date in the name.
 // Format: "2024/01/DD" -> time range for day DD
