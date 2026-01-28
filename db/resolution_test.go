@@ -6,8 +6,7 @@ package db
 
 import (
 	"fmt"
-	"log/slog"
-	"os"
+	"slices"
 	"testing"
 
 	"github.com/thanos-io/thanos-parquet-gateway/internal/downsample"
@@ -15,8 +14,6 @@ import (
 )
 
 func TestSelectBestResolutionBlocks_StepBased(t *testing.T) {
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-
 	tests := []struct {
 		name             string
 		stepMillis       int64
@@ -180,7 +177,7 @@ func TestSelectBestResolutionBlocks_StepBased(t *testing.T) {
 			blocks := createMockBlocksWithTimeRanges(tt.availableBlocks)
 
 			// Run selection with step
-			selected := selectBestResolutionBlocks(blocks, tt.mint, tt.maxt, tt.stepMillis, log)
+			selected := selectBestResolutionBlocks(blocks, tt.mint, tt.maxt, tt.stepMillis)
 
 			// Verify results
 			if len(selected) != len(tt.expectedSelected) {
@@ -208,8 +205,6 @@ func TestSelectBestResolutionBlocks_StepBased(t *testing.T) {
 }
 
 func TestCreateBlockQueriers_TimeIntersection(t *testing.T) {
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-
 	// Create blocks spanning different days
 	// Day 1: 0 - 86399999ms (Jan 1, maxt exclusive means up to but not including 86400000)
 	// Day 2: 86400000 - 172799999ms (Jan 2)
@@ -293,7 +288,7 @@ func TestCreateBlockQueriers_TimeIntersection(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// selectBestResolutionBlocks does the primary time filtering
-			selectedBlocks := selectBestResolutionBlocks(blocks, tc.queryMint, tc.queryMaxt, tc.stepMillis, log)
+			selectedBlocks := selectBestResolutionBlocks(blocks, tc.queryMint, tc.queryMaxt, tc.stepMillis)
 
 			if len(selectedBlocks) != tc.expectedCount {
 				t.Errorf("expected %d blocks selected, got %d", tc.expectedCount, len(selectedBlocks))
@@ -311,13 +306,7 @@ func TestCreateBlockQueriers_TimeIntersection(t *testing.T) {
 
 			// Check that all expected names are present (order doesn't matter)
 			for _, expectedName := range tc.expectedNames {
-				found := false
-				for _, actualName := range actualNames {
-					if actualName == expectedName {
-						found = true
-						break
-					}
-				}
+				found := slices.Contains(actualNames, expectedName)
 				if !found {
 					t.Errorf("expected block %s not found in results %v", expectedName, actualNames)
 				}

@@ -11,7 +11,6 @@ import (
 	"math"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/alecthomas/units"
 	"github.com/prometheus/prometheus/model/labels"
@@ -247,7 +246,7 @@ func (q DBQuerier) Close() error {
 // stepMillis=0 means use raw resolution (for label queries without step hints).
 func (q DBQuerier) createBlockQueriers(blocks []*Block, stepMillis int64) ([]*BlockQuerier, error) {
 	// Select best resolution blocks based on step
-	selectedBlocks := selectBestResolutionBlocks(blocks, q.mint, q.maxt, stepMillis, q.log)
+	selectedBlocks := selectBestResolutionBlocks(blocks, q.mint, q.maxt, stepMillis)
 
 	// We can honor projections if all blocks that participate in the query
 	// are at least V2. We introduced a labels-hash column in V2 which is
@@ -259,16 +258,6 @@ func (q DBQuerier) createBlockQueriers(blocks []*Block, stepMillis int64) ([]*Bl
 	qs := make([]*BlockQuerier, 0, len(selectedBlocks))
 	for _, blk := range selectedBlocks {
 		bmint, bmaxt := blk.Timerange()
-
-		blockType := blockTypeFromTimeRange(bmint, bmaxt)
-		q.log.Debug("querying block",
-			slog.String("block_name", blk.Meta().Name),
-			slog.String("block_type", blockType),
-			slog.String("block_resolution", blk.Meta().Resolution.String()),
-			slog.String("block_mint", time.UnixMilli(bmint).UTC().Format(time.RFC3339)),
-			slog.String("block_maxt", time.UnixMilli(bmaxt).UTC().Format(time.RFC3339)),
-			slog.String("block_duration", (time.Duration(bmaxt-bmint)*time.Millisecond).String()),
-		)
 
 		start, end := util.Intersection(q.mint, q.maxt, bmint, bmaxt)
 		querier, err := blk.Queryable(
@@ -529,20 +518,6 @@ func filterOverlappingPartitions(blocks []*Block, log *slog.Logger) []*Block {
 	return result
 }
 
-// blockTypeFromTimeRange determines the block type based on its time range.
-// Daily blocks span 24 hours, partition blocks span 8 hours.
-func blockTypeFromTimeRange(mint, maxt int64) string {
-	duration := time.Duration(maxt-mint) * time.Millisecond
-	switch {
-	case duration >= 24*time.Hour:
-		return "daily"
-	case duration >= 8*time.Hour:
-		return "partition"
-	default:
-		return "unknown"
-	}
-}
-
 // blockKey uniquely identifies a block by name and resolution
 type blockKey struct {
 	name       string
@@ -567,7 +542,7 @@ type blockKey struct {
 // - step=21600s (6h) → maxSourceResolution=4320s → selects 1h (3600s <= 4320s)
 //
 // If stepMillis is 0, raw resolution is preferred (used for label queries without step hints).
-func selectBestResolutionBlocks(blocks []*Block, mint, maxt int64, stepMillis int64, log *slog.Logger) []*Block {
+func selectBestResolutionBlocks(blocks []*Block, mint, maxt int64, stepMillis int64) []*Block {
 	// Calculate max acceptable source resolution based on step
 	var maxSourceResolution int64
 	var targetResolution downsample.Resolution
@@ -592,13 +567,6 @@ func selectBestResolutionBlocks(blocks []*Block, mint, maxt int64, stepMillis in
 		}
 	}
 
-	log.Debug("selecting blocks by resolution",
-		slog.Int64("step_millis", stepMillis),
-		slog.Int64("max_source_resolution_millis", maxSourceResolution),
-		slog.String("target_resolution", targetResolution.String()),
-		slog.Int("blocks", len(blocks)),
-	)
-
 	// Group blocks by their base name (date/partition path) and resolution
 	blocksByKey := make(map[blockKey]*Block)
 	baseNames := make(map[string]struct{})
@@ -606,10 +574,6 @@ func selectBestResolutionBlocks(blocks []*Block, mint, maxt int64, stepMillis in
 	for _, blk := range blocks {
 		name := blk.Meta().Name
 		key := blockKey{name: name, resolution: blk.Meta().Resolution}
-		log.Debug("adding block",
-			slog.String("name", name),
-			slog.String("key", fmt.Sprintf("%+v", key)),
-		)
 		blocksByKey[key] = blk
 		baseNames[name] = struct{}{}
 	}
@@ -617,9 +581,6 @@ func selectBestResolutionBlocks(blocks []*Block, mint, maxt int64, stepMillis in
 	// For each base name, select blocks using the resolution selection algorithm
 	result := make([]*Block, 0, len(baseNames))
 	for baseName := range baseNames {
-		log.Debug("considering block basename",
-			slog.String("baseName", baseName),
-		)
 		bmint, bmaxt := getBlockTimeRange(baseName, blocks)
 
 		// Only include blocks that intersect with the query time range
@@ -628,12 +589,8 @@ func selectBestResolutionBlocks(blocks []*Block, mint, maxt int64, stepMillis in
 		}
 
 		// Try to find blocks in resolution preference order: target → finer → coarser
-		selected := selectBlockForBaseName(baseName, targetResolution, blocksByKey, log)
+		selected := selectBlockForBaseName(baseName, targetResolution, blocksByKey)
 		if selected != nil {
-			log.Debug("selected",
-				slog.String("name", selected.meta.Name),
-				slog.String("resolution", selected.meta.Resolution.String()),
-			)
 			result = append(result, selected)
 		}
 	}
@@ -653,7 +610,7 @@ func getBlockTimeRange(baseName string, blocks []*Block) (int64, int64) {
 
 // selectBlockForBaseName selects the best resolution block for a given base name.
 // Preference order: target resolution → finer (better quality) → coarser (fallback)
-func selectBlockForBaseName(baseName string, targetResolution downsample.Resolution, blocksByKey map[blockKey]*Block, log *slog.Logger) *Block {
+func selectBlockForBaseName(baseName string, targetResolution downsample.Resolution, blocksByKey map[blockKey]*Block) *Block {
 	// Define resolution order from finest to coarsest
 	resolutionOrder := []downsample.Resolution{
 		downsample.ResolutionRaw,
@@ -663,10 +620,6 @@ func selectBlockForBaseName(baseName string, targetResolution downsample.Resolut
 
 	// Try target resolution first
 	if blk, exists := blocksByKey[blockKey{name: baseName, resolution: targetResolution}]; exists {
-		log.Debug("selected target resolution",
-			slog.String("base_name", baseName),
-			slog.String("resolution", targetResolution.String()),
-		)
 		return blk
 	}
 
@@ -684,11 +637,6 @@ func selectBlockForBaseName(baseName string, targetResolution downsample.Resolut
 		for i := targetIdx - 1; i >= 0; i-- {
 			res := resolutionOrder[i]
 			if blk, exists := blocksByKey[blockKey{name: baseName, resolution: res}]; exists {
-				log.Debug("selected finer resolution (fallback)",
-					slog.String("base_name", baseName),
-					slog.String("target", targetResolution.String()),
-					slog.String("selected", res.String()),
-				)
 				return blk
 			}
 		}
@@ -699,18 +647,10 @@ func selectBlockForBaseName(baseName string, targetResolution downsample.Resolut
 		for i := targetIdx + 1; i < len(resolutionOrder); i++ {
 			res := resolutionOrder[i]
 			if blk, exists := blocksByKey[blockKey{name: baseName, resolution: res}]; exists {
-				log.Debug("selected coarser resolution (fallback)",
-					slog.String("base_name", baseName),
-					slog.String("target", targetResolution.String()),
-					slog.String("selected", res.String()),
-				)
 				return blk
 			}
 		}
 	}
 
-	log.Debug("no blocks found for base name",
-		slog.String("base_name", baseName),
-	)
 	return nil
 }

@@ -458,7 +458,6 @@ func shardedIndexRowReader(
 				seriesSets, compareBySortedLabelsFunc(opts.sortLabels), storage.NewCompactingChunkSeriesMerger(storage.ChainedSeriesMerge),
 			)
 		}
-		logger.Info("Labels for shard", slog.Int("shard", shardIdx), slog.Int("label_count", len(lbls)))
 
 		slices.Sort(lbls)
 
@@ -469,12 +468,10 @@ func shardedIndexRowReader(
 			s = schema.BuildDownsampledSchemaFromLabels(slices.Compact(lbls))
 			chunksProjection = schema.DownsampledChunkProjection
 			labelsProjection = schema.DownsampledLabelsProjection
-			logger.Info("Built downsampled schema", slog.String("schema", s.String()))
 		} else {
 			s = schema.BuildSchemaFromLabels(slices.Compact(lbls))
 			chunksProjection = schema.ChunkProjection
 			labelsProjection = schema.LabelsProjection
-			logger.Info("Built schema", slog.String("schema", s.String()))
 		}
 
 		shardIndexRowReader[shardIdx] = &indexRowReader{

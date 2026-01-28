@@ -83,7 +83,6 @@ func (rr *indexRowReader) ReadRows(buf []parquet.Row) (int, error) {
 	if rr.downsampledResolution != utildownsample.ResolutionRaw {
 		return rr.readDownsampledRows(buf)
 	}
-	rr.logger.Debug("reading raw rows", slog.Int("num_rows", len(buf)))
 	return rr.readNonDownsampledRows(buf)
 }
 
@@ -449,7 +448,7 @@ func buildDownsampledSeriesSet(ctx context.Context, indexr tsdb.IndexReader, chu
 	if err := postings.Err(); err != nil {
 		return nil, fmt.Errorf("postings error: %w", err)
 	}
-	logger.Info("Built downsampled series set", slog.Int("num_series", len(series)), slog.Int("num_samples", samples), slog.Int("num_non_float_samples_skipped", nonFloatSamples))
+	logger.Info("Built downsampled series set", slog.Int("num_series", len(series)), slog.Int("num_samples", samples), slog.Int("skipped", nonFloatSamples))
 	slices.SortFunc(series, func(a, b storage.ChunkSeries) int { return sortFn(a.Labels(), b.Labels()) })
 	return newConcatChunkSeriesSet(series...), nil
 }

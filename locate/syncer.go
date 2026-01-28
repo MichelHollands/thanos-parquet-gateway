@@ -140,17 +140,6 @@ func (s *Syncer) Sync(ctx context.Context, metas map[string]schema.Meta) error {
 		err error
 	}
 
-	s.log.Debug("Metas discovered", slog.Int("totalMetas", len(metas)))
-	for k, v := range metas {
-		s.log.Debug("Meta discovered",
-			slog.String("key name", k),
-			slog.String("name", v.Name),
-			slog.Int64("mint", v.Mint),
-			slog.Int64("maxt", v.Maxt),
-			slog.String("resolution", v.Resolution.String()),
-		)
-	}
-
 	blkC := make(chan blockOrError)
 	go func() {
 		defer close(blkC)
@@ -232,7 +221,6 @@ func (s *Syncer) Sync(ctx context.Context, metas map[string]schema.Meta) error {
 
 	// add new blocks that we just loaded
 	maps.Copy(s.blocks, blocks)
-	s.log.Info("Sync completed", slog.Int("totalBlocks", len(s.blocks)), slog.Int("removedBlocks", len(blocksToRemove)), slog.Int("addedBlocks", len(blocks)))
 
 	s.cached = slices.Collect(maps.Values(s.blocks))
 	sort.Slice(s.cached, func(i, j int) bool {
@@ -246,6 +234,7 @@ func (s *Syncer) Sync(ctx context.Context, metas map[string]schema.Meta) error {
 		syncMaxTime.WithLabelValues(whatSyncer).Set(float64(s.cached[len(s.cached)-1].Meta().Maxt))
 	}
 	syncLastSuccessfulTime.WithLabelValues(whatSyncer).SetToCurrentTime()
+	s.log.Info("Sync completed", slog.Int("totalBlocks", len(s.blocks)), slog.Int("removedBlocks", len(blocksToRemove)), slog.Int("addedBlocks", len(blocks)))
 
 	return nil
 }
