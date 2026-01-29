@@ -40,6 +40,30 @@ import (
 	thanos_downsample "github.com/thanos-io/thanos/pkg/compact/downsample"
 )
 
+// aggrsFromFunc infers aggregates of the underlying data based on the wrapping
+// function of a series selection.
+// Derived from Thanos code
+func aggrsFromFunc(f string) []thanos_downsample.AggrType {
+	if f == "min" || strings.HasPrefix(f, "min_") {
+		return []thanos_downsample.AggrType{thanos_downsample.AggrMin}
+	}
+	if f == "max" || strings.HasPrefix(f, "max_") {
+		return []thanos_downsample.AggrType{thanos_downsample.AggrMax}
+	}
+	if f == "count" || strings.HasPrefix(f, "count_") {
+		return []thanos_downsample.AggrType{thanos_downsample.AggrCount}
+	}
+	// f == "sum" falls through here since we want the actual samples.
+	if strings.HasPrefix(f, "sum_") {
+		return []thanos_downsample.AggrType{thanos_downsample.AggrSum}
+	}
+	if f == "increase" || f == "rate" || f == "irate" || f == "resets" || f == "xincrease" || f == "xrate" {
+		return []thanos_downsample.AggrType{thanos_downsample.AggrCounter}
+	}
+	// In the default case, we retrieve count and sum to compute an average.
+	return []thanos_downsample.AggrType{thanos_downsample.AggrCount, thanos_downsample.AggrSum}
+}
+
 // materializeSeries reconstructs the ChunkSeries that belong to the specified row ranges (rr).
 // It uses the row group index (rgi) and time bounds (mint, maxt) to filter and decode the series.
 func materializeSeries(
@@ -98,7 +122,9 @@ func materializeSeries(
 		if m.Meta.Resolution == downsample.ResolutionRaw {
 			chks, err = materializeChunks(ctx, m, rgi, mint, maxt, rr)
 		} else {
-			chks, err = materializeDownsampledChunks(ctx, m, rgi, mint, maxt, rr)
+			// Determine which aggregations are needed
+			aggrs := aggrsFromFunc(hints.Func)
+			chks, err = materializeDownsampledChunks(ctx, m, rgi, mint, maxt, rr, aggrs)
 		}
 
 		if err != nil {
@@ -457,6 +483,7 @@ func materializeDownsampledChunks(
 	mint int64,
 	maxt int64,
 	rr []rowRange,
+	aggrs []thanos_downsample.AggrType,
 ) ([][]chunks.Meta, error) {
 	rowCount := totalRows(rr)
 	rg := m.ChunkPfile.RowGroups()[rgi]
@@ -475,6 +502,10 @@ func materializeDownsampledChunks(
 	g, ctx := errgroup.WithContext(ctx)
 
 	for aggrType, colName := range aggrColumns {
+		if !slices.Contains(aggrs, aggrType) {
+			continue
+		}
+
 		col, ok := rg.Schema().Lookup(colName)
 		if !ok {
 			return nil, fmt.Errorf("unable to find aggregate column %q", colName)
@@ -542,18 +573,39 @@ func materializeDownsampledChunks(
 		}
 
 		// For downsampled data, we need to expose a specific aggregate.
-		// Use the counter aggregate if available (for counters), otherwise use count.
-		// This allows basic queries to work with downsampled data.
 		var chunkToReturn chunkenc.Chunk = aggrChunk
-		if ac, ok := aggrChunk.(*thanos_downsample.AggrChunk); ok {
-			// Try counter first (for counter metrics)
-			if counterChunk, err := ac.Get(thanos_downsample.AggrCounter); err == nil {
-				chunkToReturn = counterChunk
-			} else if countChunk, err := ac.Get(thanos_downsample.AggrCount); err == nil {
-				// Fall back to count aggregate
-				chunkToReturn = countChunk
+		ac, ok := aggrChunk.(*thanos_downsample.AggrChunk)
+		if !ok {
+			// TODO: perhaps use logging as this should not happen?
+			result[i] = []chunks.Meta{}
+			continue
+		}
+		if len(aggrs) == 1 {
+			switch aggrs[0] {
+			case thanos_downsample.AggrCount, thanos_downsample.AggrSum, thanos_downsample.AggrMin,
+				thanos_downsample.AggrMax, thanos_downsample.AggrCounter:
+				// Return only the requested aggregate chunk
+				if countChunk, err := ac.Get(aggrs[0]); err == nil {
+					chunkToReturn = countChunk
+				}
+			default:
+				return nil, fmt.Errorf("invalid aggregate requested: %v", aggrs[0])
 			}
-			// If neither exists, use the AggrChunk as-is
+		}
+
+		if len(aggrs) == 2 {
+			if !slices.Contains(aggrs, thanos_downsample.AggrSum) && !slices.Contains(aggrs, thanos_downsample.AggrCount) {
+				return nil, fmt.Errorf("invalid combination of 2 aggregates requested: %v", aggrs)
+			}
+
+			chunkToReturn, chunkMinTime, chunkMaxTime, err = buildAverageChunkFromParquetData(aggrData)
+			if err != nil {
+				return nil, fmt.Errorf("unable to build average chunk for row %d: %w", i, err)
+			}
+		}
+
+		if len(aggrs) > 2 {
+			return nil, fmt.Errorf("multiple invalid aggregates requested: %v", aggrs)
 		}
 
 		result[i] = []chunks.Meta{
@@ -636,6 +688,82 @@ func buildAggrChunkFromParquetData(aggrData map[thanos_downsample.AggrType][]byt
 	aggrChunk := thanos_downsample.EncodeAggrChunk(aggrChunks)
 
 	return aggrChunk, minTime, maxTime, nil
+}
+
+func buildAverageChunkFromParquetData(aggrData map[thanos_downsample.AggrType][]byte) (chunkenc.Chunk, int64, int64, error) {
+	var (
+		minTime int64 = math.MaxInt64
+		maxTime int64 = math.MinInt64
+	)
+
+	sumData, ok := aggrData[thanos_downsample.AggrSum]
+	if !ok {
+		return nil, 0, 0, fmt.Errorf("sum aggregate data missing for average chunk")
+	}
+	countData, ok := aggrData[thanos_downsample.AggrCount]
+	if !ok {
+		return nil, 0, 0, fmt.Errorf("count aggregate data missing for average chunk")
+	}
+
+	// Create XOR chunks for each aggregate type
+	numSumSamples := binary.BigEndian.Uint64(sumData[0:8])
+	numCountSamples := binary.BigEndian.Uint64(countData[0:8])
+	if numSumSamples != numCountSamples {
+		return nil, 0, 0, fmt.Errorf("mismatched sample counts for sum (%d) and count (%d) aggregates while creating average chunk", numSumSamples, numCountSamples)
+	}
+
+	if numSumSamples == 0 {
+		// TODO: is this an error or can we return an empty chunk?
+		return nil, 0, 0, fmt.Errorf("no samples found for average chunk")
+	}
+
+	// Create a new XOR chunk and append samples
+	chk := chunkenc.NewXORChunk()
+	appender, err := chk.Appender()
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("unable to create chunk appender for average: %w", err)
+	}
+
+	offset := 8
+	for j := range numSumSamples {
+		// Get the sum sample
+		if offset+16 > len(sumData) {
+			return nil, 0, 0, fmt.Errorf("insufficient data for sample %d in aggregate %d", j, thanos_downsample.AggrSum)
+		}
+
+		sumTimestamp := int64(binary.BigEndian.Uint64(sumData[offset : offset+8]))
+		sumValueUint := binary.BigEndian.Uint64(sumData[offset+8 : offset+16])
+
+		sumValue := math.Float64frombits(sumValueUint)
+
+		// Get the count sample
+		if offset+16 > len(countData) {
+			return nil, 0, 0, fmt.Errorf("insufficient data for sample %d in aggregate %d", j, thanos_downsample.AggrCount)
+		}
+
+		countTimestamp := int64(binary.BigEndian.Uint64(countData[offset : offset+8]))
+		if sumTimestamp != countTimestamp {
+			return nil, 0, 0, fmt.Errorf("mismatched timestamps for sum (%d) and count (%d) aggregates at sample %d while creating average chunk", sumTimestamp, countTimestamp, j)
+		}
+
+		countValueUint := binary.BigEndian.Uint64(countData[offset+8 : offset+16])
+		countValue := float64(countValueUint)
+
+		// Store the average value
+		avg := sumValue / countValue
+		appender.Append(sumTimestamp, avg)
+
+		if sumTimestamp < minTime {
+			minTime = sumTimestamp
+		}
+		if sumTimestamp > maxTime {
+			maxTime = sumTimestamp
+		}
+
+		offset += 16
+	}
+
+	return chk, minTime, maxTime, nil
 }
 
 type chunkHeader struct {
