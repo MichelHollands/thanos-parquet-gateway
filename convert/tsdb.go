@@ -18,6 +18,7 @@ import (
 	"github.com/prometheus/prometheus/tsdb"
 	"github.com/prometheus/prometheus/tsdb/chunkenc"
 	"github.com/prometheus/prometheus/tsdb/chunks"
+	"github.com/prometheus/prometheus/tsdb/index"
 	"github.com/prometheus/prometheus/tsdb/tombstones"
 	"github.com/prometheus/prometheus/util/annotations"
 	"github.com/thanos-io/thanos/pkg/compact/downsample"
@@ -367,13 +368,26 @@ func (c *concatChunkSeriesSet) Warnings() annotations.Annotations {
 	return nil
 }
 
-func buildDownsampledSeriesSet(ctx context.Context, indexr tsdb.IndexReader, chunkr tsdb.ChunkReader, tombsr tombstones.Reader, mint, maxt int64, sortFn func(a, b labels.Labels) int, logger *slog.Logger) (storage.ChunkSeriesSet, error) {
-	postings := tsdb.AllSortedPostings(ctx, indexr)
+func buildDownsampledSeriesSet(
+	ctx context.Context,
+	indexr tsdb.IndexReader,
+	chunkr tsdb.ChunkReader,
+	tombsr tombstones.Reader,
+	mint, maxt int64,
+	postings index.Postings,
+	sortFn func(a, b labels.Labels) int,
+	logger *slog.Logger,
+) (storage.ChunkSeriesSet, error) {
 	lb := labels.NewScratchBuilder(16)
 	series := make([]storage.ChunkSeries, 0, 1024)
 	samples := 0
 	nonFloatSamples := 0
 	for postings.Next() {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
 		ref := postings.At()
 		lb.Reset()
 		var metas []chunks.Meta

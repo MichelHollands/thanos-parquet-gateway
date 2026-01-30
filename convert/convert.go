@@ -425,6 +425,8 @@ func shardedIndexRowReader(
 				})
 			}
 			var seriesSet storage.ChunkSeriesSet
+			postings := index.NewListPostings(refs)
+
 			if opts.resolution != downsample.ResolutionRaw {
 				compareFunc := func(a, b labels.Labels) int {
 					for _, lb := range opts.sortLabels {
@@ -435,13 +437,12 @@ func shardedIndexRowReader(
 					return labels.Compare(a, b)
 				}
 
-				seriesSet, err = buildDownsampledSeriesSet(ctx, indexr, chunkr, tombsr, mint, maxt, compareFunc, logger)
+				seriesSet, err = buildDownsampledSeriesSet(ctx, indexr, chunkr, tombsr, mint, maxt, postings, compareFunc, logger)
 				if err != nil {
 					logger.Error("Error building downsampled series set", slog.Int("shard", shardIdx), slog.Int("block index", blockIdx), slog.String("err", err.Error()))
 					return nil, fmt.Errorf("unable to build downsampled series set: %w", err)
 				}
 			} else {
-				postings := index.NewListPostings(refs)
 				seriesSet = tsdb.NewBlockChunkSeriesSet(blk.Meta().ULID, indexr, chunkr, tombsr, postings, mint, maxt, false)
 			}
 
