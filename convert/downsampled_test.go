@@ -275,6 +275,12 @@ func TestReadingDownsampledWithShardedIndexRowReader(t *testing.T) {
 				checkSamples(t, columnValues[0].ByteArray(), downsample.AggrMin, expectedValues[i][downsample.AggrMin])
 			case schema.SumColumn:
 				checkSamples(t, columnValues[0].ByteArray(), downsample.AggrSum, expectedValues[i][downsample.AggrSum])
+			case "___cf_meta_label___name__", "___cf_meta_label_label1", "___cf_meta_label_label2":
+				// Skip label columns
+			case "___cf_meta_hash", "___cf_meta_index":
+				// Skip meta columns
+			default:
+				t.Errorf("unexpected column %s in row %d", colName, i)
 			}
 
 			return true
@@ -286,6 +292,9 @@ func TestReadingDownsampledWithShardedIndexRowReader(t *testing.T) {
 	schemaColumns := reader.schema.Columns()
 	if len(schemaColumns) == 0 {
 		t.Fatal("schema has no columns")
+	}
+	if len(schemaColumns) != 10 {
+		t.Fatalf("schema has %v columns", len(schemaColumns))
 	}
 
 	// Verify all columns exist
