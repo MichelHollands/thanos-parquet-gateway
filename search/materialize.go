@@ -500,6 +500,7 @@ func materializeDownsampledChunks(
 	// Read all aggregate columns
 	aggrValues := make(map[thanos_downsample.AggrType][]parquet.Value)
 	g, ctx := errgroup.WithContext(ctx)
+	var mu sync.Mutex
 
 	for aggrType, colName := range aggrColumns {
 		if !slices.Contains(aggrs, aggrType) {
@@ -528,7 +529,9 @@ func materializeDownsampledChunks(
 			if err != nil {
 				return fmt.Errorf("unable to materialize aggregate column %q: %w", colName, err)
 			}
+			mu.Lock()
 			aggrValues[aggrType] = values
+			mu.Unlock()
 			return nil
 		})
 	}
