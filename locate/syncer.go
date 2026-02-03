@@ -129,8 +129,6 @@ func (s *Syncer) Blocks() []*db.Block {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.log.Debug("Blocks in Syncer", slog.Int("totalBlocks", len(s.blocks)))
-
 	return s.filterBlocks(s.cached)
 }
 
