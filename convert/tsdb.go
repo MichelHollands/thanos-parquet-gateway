@@ -460,6 +460,12 @@ func buildDownsampledSeriesSet(
 				full = filtered
 			}
 		}
+		// Skip series with no chunks to avoid downstream panics in compactChunkIterator.
+		// Series with empty chunks can occur when all samples are filtered out by time range
+		// or tombstones, and will cause a panic when used with storage.NewCompactingChunkSeriesMerger.
+		if len(full) == 0 {
+			continue
+		}
 		series = append(series, &downsampledSeries{lset: lb.Labels(), metas: full})
 	}
 	if err := postings.Err(); err != nil {
