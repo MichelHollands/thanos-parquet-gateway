@@ -418,6 +418,9 @@ func buildDownsampledSeriesSet(
 						continue
 					}
 					ts, v := it.At()
+					if ts < mint || ts > maxt {
+						continue
+					}
 					if first {
 						smint = ts
 						first = false
@@ -464,5 +467,7 @@ func buildDownsampledSeriesSet(
 	}
 	logger.Info("Built downsampled series set", slog.Int("num_series", len(series)), slog.Int("num_samples", samples), slog.Int("skipped", nonFloatSamples))
 	slices.SortFunc(series, func(a, b storage.ChunkSeries) int { return sortFn(a.Labels(), b.Labels()) })
+
+	// TODO: maybe this needs to be a merging chunkSeriesSet to handle
 	return newConcatChunkSeriesSet(series...), nil
 }
