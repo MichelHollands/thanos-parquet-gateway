@@ -449,9 +449,16 @@ func shardedIndexRowReader(
 			seriesSets = append(seriesSets, seriesSet)
 		}
 
-		mergeSeriesSet := newMergeChunkSeriesSet(
-			seriesSets, compareBySortedLabelsFunc(opts.sortLabels), storage.NewCompactingChunkSeriesMerger(storage.ChainedSeriesMerge),
-		)
+		var mergeSeriesSet storage.ChunkSeriesSet
+		if opts.resolution != downsample.ResolutionRaw {
+			mergeSeriesSet = newMergeChunkSeriesSet(
+				seriesSets, compareBySortedLabelsFunc(opts.sortLabels), storage.NewConcatenatingChunkSeriesMerger(),
+			)
+		} else {
+			mergeSeriesSet = newMergeChunkSeriesSet(
+				seriesSets, compareBySortedLabelsFunc(opts.sortLabels), storage.NewCompactingChunkSeriesMerger(storage.ChainedSeriesMerge),
+			)
+		}
 
 		slices.Sort(lbls)
 
