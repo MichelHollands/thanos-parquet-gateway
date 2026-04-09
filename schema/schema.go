@@ -137,7 +137,7 @@ func WithCompression(s *parquet.Schema) *parquet.Schema {
 
 var (
 	ChunkColumns            = []string{LabelHashColumn, ChunksColumn0, ChunksColumn1, ChunksColumn2}
-	DownsampledChunkColumns = []string{CountColumn, SumColumn, MinColumn, MaxColumn, CounterColumn}
+	DownsampledChunkColumns = []string{LabelHashColumn, CountColumn, SumColumn, MinColumn, MaxColumn, CounterColumn}
 )
 
 type Projection func(s *parquet.Schema) *parquet.Schema

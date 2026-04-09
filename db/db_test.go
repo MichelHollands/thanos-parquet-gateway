@@ -5,32 +5,46 @@
 package db_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/parquet-go/parquet-go"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/promqltest"
 	"github.com/prometheus/prometheus/storage"
+	"github.com/prometheus/prometheus/tsdb"
+	"github.com/prometheus/prometheus/tsdb/chunkenc"
+	"github.com/prometheus/prometheus/tsdb/chunks"
 	"github.com/prometheus/prometheus/util/teststorage"
 	"github.com/prometheus/prometheus/util/testutil"
 	"github.com/thanos-io/objstore"
 	"github.com/thanos-io/objstore/providers/filesystem"
+	"github.com/thanos-io/thanos/pkg/block/metadata"
+	"github.com/thanos-io/thanos/pkg/compact/downsample"
 
 	"github.com/thanos-io/thanos-parquet-gateway/convert"
 	"github.com/thanos-io/thanos-parquet-gateway/db"
+	"github.com/thanos-io/thanos-parquet-gateway/internal/limits"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/warnings"
 	"github.com/thanos-io/thanos-parquet-gateway/locate"
+	"github.com/thanos-io/thanos-parquet-gateway/schema"
+	"github.com/thanos-io/thanos-parquet-gateway/search"
 )
 
 var (
@@ -1347,6 +1361,446 @@ func TestExternalAndReplicaLabels(t *testing.T) {
 			t.Fatalf("unexpected series in result for query %s: %s", expr, v[i].Metric)
 		}
 	}
+}
+
+// createDownsampledBlock creates a raw TSDB block and downsamples it.
+// valueFunc(seriesIdx, sampleIdx) returns the sample value for each point.
+// Returns the downsampled block and a cleanup function.
+func createDownsampledBlock(t *testing.T, seriesLabels []labels.Labels, samplesPerSeries int, valueFunc func(seriesIdx, sampleIdx int) float64) (*tsdb.Block, func()) {
+	t.Helper()
+	ctx := context.Background()
+	tempDir := t.TempDir()
+
+	dbDir := filepath.Join(tempDir, "raw-db")
+	rawDB, err := tsdb.Open(dbDir, nil, nil, tsdb.DefaultOptions(), nil)
+	if err != nil {
+		t.Fatalf("failed to open TSDB: %v", err)
+	}
+
+	app := rawDB.Appender(ctx)
+	baseTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+
+	for i, lbls := range seriesLabels {
+		for j := range samplesPerSeries {
+			timestamp := baseTime + int64(j*60*1000) // 1m intervals
+			value := valueFunc(i, j)
+			if _, err := app.Append(0, lbls, timestamp, value); err != nil {
+				t.Fatalf("failed to append sample: %v", err)
+			}
+		}
+	}
+
+	if err := app.Commit(); err != nil {
+		t.Fatalf("failed to commit: %v", err)
+	}
+	if err := rawDB.Compact(ctx); err != nil {
+		t.Fatalf("failed to compact: %v", err)
+	}
+
+	blocks := rawDB.Blocks()
+	if len(blocks) == 0 {
+		rawDB.Close()
+		rawDB, _ = tsdb.Open(dbDir, nil, nil, tsdb.DefaultOptions(), nil)
+		blocks = rawDB.Blocks()
+		if len(blocks) == 0 {
+			t.Fatal("no blocks created")
+		}
+	}
+
+	rawBlock := blocks[0]
+	rawMeta := &metadata.Meta{
+		BlockMeta: rawBlock.Meta(),
+		Thanos:    metadata.Thanos{Downsample: metadata.ThanosDownsample{Resolution: downsample.ResLevel0}},
+	}
+
+	downsampledDir := filepath.Join(tempDir, "downsampled")
+	os.MkdirAll(downsampledDir, 0755)
+
+	downsampledID, err := downsample.Downsample(ctx, log.NewNopLogger(), rawMeta, rawBlock, downsampledDir, downsample.ResLevel1)
+	if err != nil {
+		t.Fatalf("failed to downsample: %v", err)
+	}
+
+	dsBlock, err := tsdb.OpenBlock(nil, filepath.Join(downsampledDir, downsampledID.String()), downsample.NewPool(), nil)
+	if err != nil {
+		t.Fatalf("failed to open downsampled block: %v", err)
+	}
+
+	cleanup := func() {
+		dsBlock.Close()
+		rawDB.Close()
+	}
+	return dsBlock, cleanup
+}
+
+// downsampledBlockToDB converts a downsampled TSDB block to parquet and
+// creates a db.DB from the resulting parquet files, wiring up the full
+// serve path (locate.Discoverer → locate.Syncer → db.DB).
+// Returns the DB, bucket, and discovered meta for further inspection.
+func downsampledBlockToDB(t *testing.T, dsBlock *tsdb.Block) (*db.DB, objstore.Bucket, schema.Meta) {
+	t.Helper()
+	ctx := context.Background()
+
+	bkt, err := filesystem.NewBucket(t.TempDir())
+	if err != nil {
+		t.Fatalf("unable to create bucket: %s", err)
+	}
+
+	ts := time.UnixMilli(dsBlock.MinTime()).UTC()
+	day := util.NewDate(ts.Year(), ts.Month(), ts.Day())
+
+	opts := []convert.ConvertOption{
+		convert.SortBy(labels.MetricName),
+		convert.Downsampled(true),
+	}
+	if err := convert.ConvertTSDBBlock(ctx, bkt, day, []convert.Convertible{dsBlock}, opts...); err != nil {
+		t.Fatalf("unable to convert tsdb block: %s", err)
+	}
+
+	discoverer := locate.NewDiscoverer(bkt)
+	if err := discoverer.Discover(ctx); err != nil {
+		t.Fatalf("unable to discover parquet blocks: %s", err)
+	}
+	metas := discoverer.Metas()
+	if len(metas) != 1 {
+		t.Fatalf("expected 1 meta, got %d", len(metas))
+	}
+	var meta schema.Meta
+	for _, m := range metas {
+		meta = m
+	}
+
+	syncer := locate.NewSyncer(bkt, locate.BlockOptions(locate.LabelFilesDir(t.TempDir())))
+	if err := syncer.Sync(ctx, discoverer.Metas()); err != nil {
+		t.Fatalf("unable to sync parquet blocks: %s", err)
+	}
+	return db.NewDB(syncer), bkt, meta
+}
+
+// TestDownsampledServeLabels creates a downsampled parquet file with realistic
+// per-series values, then reads it back through the full serve path
+// (db.DB → Querier → Select) and verifies that all series labels and samples
+// are correctly materialized. Expected sample values are extracted from the
+// downsampled TSDB block so that every value is checked exactly.
+//
+// This catches the label index offset bug: without the fix, LabelHashColumn
+// stays in the labels projection, shifting all encoded label indices by 1.
+// The serve path's materializeLabelsV1 then reads the wrong columns, returning
+// incorrect or empty labels.
+func TestDownsampledServeLabels(t *testing.T) {
+	seriesLabels := []labels.Labels{
+		labels.FromStrings("__name__", "http_requests_total", "job", "api", "instance", "localhost:9090"),
+		labels.FromStrings("__name__", "http_requests_total", "job", "web", "instance", "localhost:8080"),
+		labels.FromStrings("__name__", "up", "job", "api", "instance", "localhost:9090"),
+	}
+
+	// Use different value patterns per series to make the test realistic:
+	//   series 0: monotonic counter  10, 10.5, 11, 11.5, ... (ramp)
+	//   series 1: steeper counter    100, 102, 104, 106, ... (faster ramp)
+	//   series 2: gauge              1.0 (constant)
+	valueFunc := func(seriesIdx, sampleIdx int) float64 {
+		switch seriesIdx {
+		case 0:
+			return 10.0 + float64(sampleIdx)*0.5
+		case 1:
+			return 100.0 + float64(sampleIdx)*2.0
+		default:
+			return 1.0
+		}
+	}
+
+	dsBlock, cleanup := createDownsampledBlock(t, seriesLabels, 1000, valueFunc)
+	defer cleanup()
+
+	// --- Extract expected aggregate samples from the downsampled TSDB block ---
+	// This is the ground truth: the exact (timestamp, value) pairs per series
+	// per aggregate type, before parquet conversion.
+	expected := extractExpectedDownsampledSamples(t, dsBlock)
+	if len(expected) != len(seriesLabels) {
+		t.Fatalf("expected %d series in downsampled block, got %d", len(seriesLabels), len(expected))
+	}
+
+	// --- Convert to parquet and read via serve path ---
+	database, bkt, meta := downsampledBlockToDB(t, dsBlock)
+
+	mint := dsBlock.MinTime()
+	maxt := dsBlock.MaxTime()
+	querier, err := database.Queryable().Querier(mint, maxt)
+	if err != nil {
+		t.Fatalf("unable to create querier: %s", err)
+	}
+	defer querier.Close()
+
+	// --- Part 1: Verify labels via serve path ---
+	ss := querier.Select(t.Context(), true, &storage.SelectHints{
+		Start: mint,
+		End:   maxt,
+		Func:  "series",
+	})
+
+	got := make([]labels.Labels, 0)
+	for ss.Next() {
+		got = append(got, ss.At().Labels())
+	}
+	if err := ss.Err(); err != nil {
+		t.Fatalf("select error: %s", err)
+	}
+	if len(got) != len(seriesLabels) {
+		t.Fatalf("expected %d series, got %d", len(seriesLabels), len(got))
+	}
+
+	sort.Slice(got, func(i, j int) bool { return labels.Compare(got[i], got[j]) < 0 })
+	wantLabels := make([]labels.Labels, len(seriesLabels))
+	copy(wantLabels, seriesLabels)
+	sort.Slice(wantLabels, func(i, j int) bool { return labels.Compare(wantLabels[i], wantLabels[j]) < 0 })
+
+	for i := range wantLabels {
+		wantLabels[i].Range(func(l labels.Label) {
+			gotVal := got[i].Get(l.Name)
+			if gotVal != l.Value {
+				t.Errorf("series %d: label %q: expected %q, got %q\n  want: %s\n  got:  %s",
+					i, l.Name, l.Value, gotVal, wantLabels[i], got[i])
+			}
+		})
+	}
+
+	// Verify LabelNames
+	labelNames, _, err := querier.LabelNames(t.Context(), &storage.LabelHints{})
+	if err != nil {
+		t.Fatalf("unable to query label names: %s", err)
+	}
+	expectedNames := []string{"__name__", "instance", "job"}
+	if !slices.Equal(labelNames, expectedNames) {
+		t.Fatalf("expected label names %v, got %v", expectedNames, labelNames)
+	}
+
+	// Verify LabelValues with matchers
+	vals, _, err := querier.LabelValues(t.Context(), "__name__", &storage.LabelHints{},
+		labels.MustNewMatcher(labels.MatchEqual, "job", "api"))
+	if err != nil {
+		t.Fatalf("unable to query label values: %s", err)
+	}
+	expectedVals := []string{"http_requests_total", "up"}
+	if !slices.Equal(vals, expectedVals) {
+		t.Fatalf("expected label values %v, got %v", expectedVals, vals)
+	}
+
+	// --- Part 2: Verify exact sample values via serve path ---
+	// Use search.Select directly so we get the raw AggrChunks back and can
+	// verify each aggregate type independently with correct timestamps.
+	labelPf, chunkPf := openShardParquetFiles(t, bkt, meta)
+
+	selectMeta := search.SelectReadMeta{
+		Meta:       meta,
+		LabelPfile: labelPf,
+		ChunkPfile: chunkPf,
+		ChunkFileReaderFromContext: func(ctx context.Context) io.ReaderAt {
+			return openReaderAt(t, bkt, schema.ChunksPfileNameForShard(meta.Name, 0))
+		},
+		ChunkBytesQuota:            limits.UnlimitedQuota(),
+		RowCountQuota:              limits.UnlimitedQuota(),
+		ChunkPagePartitionMaxRange: math.MaxUint64,
+		ChunkPagePartitionMaxGap:   math.MaxUint64,
+		ExternalLabels:             labels.EmptyLabels(),
+	}
+
+	series, _, err := search.Select(t.Context(), selectMeta, mint, maxt,
+		&storage.SelectHints{Start: mint, End: maxt},
+		labels.MustNewMatcher(labels.MatchRegexp, "__name__", ".+"))
+	if err != nil {
+		t.Fatalf("search.Select error: %s", err)
+	}
+	if len(series) != len(seriesLabels) {
+		t.Fatalf("expected %d series, got %d", len(seriesLabels), len(series))
+	}
+
+	aggrTypes := []downsample.AggrType{
+		downsample.AggrCount, downsample.AggrSum,
+		downsample.AggrMin, downsample.AggrMax, downsample.AggrCounter,
+	}
+
+	for _, sc := range series {
+		h := sc.LsetHash
+		exp, ok := expected[h]
+		if !ok {
+			t.Fatalf("unexpected series from serve path: %s", sc.Lset)
+		}
+		if len(sc.Chunks) != 1 {
+			t.Fatalf("series %s: expected 1 AggrChunk, got %d chunks", sc.Lset, len(sc.Chunks))
+		}
+
+		aggrChk := downsample.AggrChunk(sc.Chunks[0].Chunk.Bytes())
+
+		for _, at := range aggrTypes {
+			subChk, err := aggrChk.Get(at)
+			if err == downsample.ErrAggrNotExist {
+				if len(exp[at]) > 0 {
+					t.Errorf("series %s, aggr %s: expected %d samples but aggregate missing",
+						sc.Lset, at, len(exp[at]))
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("series %s, aggr %s: Get error: %s", sc.Lset, at, err)
+			}
+
+			var gotSamples []tvSample
+			it := subChk.Iterator(nil)
+			for it.Next() != chunkenc.ValNone {
+				ts, v := it.At()
+				gotSamples = append(gotSamples, tvSample{t: ts, v: v})
+			}
+			if err := it.Err(); err != nil {
+				t.Fatalf("series %s, aggr %s: iterator error: %s", sc.Lset, at, err)
+			}
+
+			expSamples := exp[at]
+			if len(gotSamples) != len(expSamples) {
+				t.Fatalf("series %s, aggr %s: expected %d samples, got %d",
+					sc.Lset, at, len(expSamples), len(gotSamples))
+			}
+			for j := range expSamples {
+				if gotSamples[j].t != expSamples[j].t {
+					t.Errorf("series %s, aggr %s, sample %d: expected t=%d, got t=%d",
+						sc.Lset, at, j, expSamples[j].t, gotSamples[j].t)
+				}
+				if gotSamples[j].v != expSamples[j].v {
+					t.Errorf("series %s, aggr %s, sample %d: expected v=%g, got v=%g (t=%d)",
+						sc.Lset, at, j, expSamples[j].v, gotSamples[j].v, expSamples[j].t)
+				}
+			}
+		}
+	}
+}
+
+type tvSample struct {
+	t int64
+	v float64
+}
+
+// expectedAggrSamples holds the expected samples for each aggregate type of a series.
+type expectedAggrSamples [5][]tvSample
+
+// extractExpectedDownsampledSamples reads the downsampled TSDB block and
+// extracts all aggregate samples per series, keyed by label hash.
+// Each aggregate type is stored separately so the test can verify per-aggregate.
+func extractExpectedDownsampledSamples(t *testing.T, dsBlock *tsdb.Block) map[uint64]expectedAggrSamples {
+	t.Helper()
+
+	ir, err := dsBlock.Index()
+	if err != nil {
+		t.Fatalf("failed to get index reader: %v", err)
+	}
+	defer ir.Close()
+
+	cr, err := dsBlock.Chunks()
+	if err != nil {
+		t.Fatalf("failed to get chunk reader: %v", err)
+	}
+	defer cr.Close()
+
+	p, err := ir.Postings(t.Context(), "", "")
+	if err != nil {
+		t.Fatalf("failed to get postings: %v", err)
+	}
+
+	aggrTypes := []downsample.AggrType{
+		downsample.AggrCount, downsample.AggrSum,
+		downsample.AggrMin, downsample.AggrMax,
+		downsample.AggrCounter,
+	}
+
+	result := make(map[uint64]expectedAggrSamples)
+	var scratchBuilder labels.ScratchBuilder
+	var chks []chunks.Meta
+
+	for p.Next() {
+		scratchBuilder.Reset()
+		chks = chks[:0]
+
+		if err := ir.Series(p.At(), &scratchBuilder, &chks); err != nil {
+			t.Fatalf("failed to read series: %v", err)
+		}
+		lbls := scratchBuilder.Labels()
+		h := lbls.Hash()
+
+		var perAggr expectedAggrSamples
+		for _, at := range aggrTypes {
+			isInt := at == downsample.AggrCount || at == downsample.AggrCounter
+			for _, chk := range chks {
+				c, _, err := cr.ChunkOrIterable(chk)
+				if err != nil {
+					t.Fatalf("failed to read chunk: %v", err)
+				}
+				ac := downsample.AggrChunk(c.Bytes())
+				subChk, err := ac.Get(at)
+				if err == downsample.ErrAggrNotExist {
+					continue
+				}
+				if err != nil {
+					t.Fatalf("failed to get aggregate %s: %v", at, err)
+				}
+				it := subChk.Iterator(nil)
+				for it.Next() != chunkenc.ValNone {
+					ts, v := it.At()
+					// Match the int→float conversion used in materializeDownsampledChunks:
+					// count and counter were stored as uint64, then read back as float64(uint64).
+					if isInt {
+						v = float64(uint64(v))
+					}
+					perAggr[at] = append(perAggr[at], tvSample{t: ts, v: v})
+				}
+				if err := it.Err(); err != nil {
+					t.Fatalf("iterator error for aggregate %s: %v", at, err)
+				}
+			}
+		}
+		result[h] = perAggr
+	}
+	if err := p.Err(); err != nil {
+		t.Fatalf("postings error: %v", err)
+	}
+	return result
+}
+
+// openShardParquetFiles opens the labels and chunks parquet files for shard 0.
+func openShardParquetFiles(t *testing.T, bkt objstore.BucketReader, meta schema.Meta) (*parquet.File, *parquet.File) {
+	t.Helper()
+	labelPf := openParquetFile(t, bkt, schema.LabelsPfileNameForShard(meta.Name, 0))
+	chunkPf := openParquetFile(t, bkt, schema.ChunksPfileNameForShard(meta.Name, 0))
+	return labelPf, chunkPf
+}
+
+func openParquetFile(t *testing.T, bkt objstore.BucketReader, name string) *parquet.File {
+	t.Helper()
+	rdr, err := bkt.Get(t.Context(), name)
+	if err != nil {
+		t.Fatalf("unable to get %s: %v", name, err)
+	}
+	defer rdr.Close()
+	buf := &bytes.Buffer{}
+	if _, err := io.Copy(buf, rdr); err != nil {
+		t.Fatalf("unable to read %s: %v", name, err)
+	}
+	pf, err := parquet.OpenFile(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatalf("unable to open parquet %s: %v", name, err)
+	}
+	return pf
+}
+
+func openReaderAt(t *testing.T, bkt objstore.BucketReader, name string) io.ReaderAt {
+	t.Helper()
+	rdr, err := bkt.Get(t.Context(), name)
+	if err != nil {
+		t.Fatalf("unable to get %s: %v", name, err)
+	}
+	defer rdr.Close()
+	buf := &bytes.Buffer{}
+	if _, err := io.Copy(buf, rdr); err != nil {
+		t.Fatalf("unable to read %s: %v", name, err)
+	}
+	return bytes.NewReader(buf.Bytes())
 }
 
 func storageToDBWithBkt(tb testing.TB, st *teststorage.TestStorage, bkt objstore.Bucket, opts ...db.DBOption) *db.DB {

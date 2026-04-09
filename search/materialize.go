@@ -28,6 +28,7 @@ import (
 	"github.com/prometheus/prometheus/tsdb/chunkenc"
 	"github.com/prometheus/prometheus/tsdb/chunks"
 	"github.com/prometheus/prometheus/util/annotations"
+	"github.com/thanos-io/thanos/pkg/compact/downsample"
 
 	"github.com/thanos-io/thanos-parquet-gateway/internal/encoding"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/limits"
@@ -86,7 +87,14 @@ func materializeSeries(
 		if hints.Func == "series" {
 			return nil
 		}
-		chks, err := materializeChunks(ctx, m, rgi, mint, maxt, rr)
+
+		var chks [][]chunks.Meta
+		var err error
+		if isDownsampledChunkFile(m.ChunkPfile) {
+			chks, err = materializeDownsampledChunks(ctx, m, rgi, mint, maxt, rr)
+		} else {
+			chks, err = materializeChunks(ctx, m, rgi, mint, maxt, rr)
+		}
 		if err != nil {
 			return fmt.Errorf("unable to materialize chunks: %w", err)
 		}
@@ -393,6 +401,139 @@ func materializeChunks(
 		slices.SortFunc(r[i], func(a, b chunks.Meta) int { return int(a.MinTime - b.MinTime) })
 	}
 
+	return r, nil
+}
+
+// isDownsampledChunkFile returns true if the chunk parquet file contains
+// downsampled aggregate columns instead of regular chunk columns.
+func isDownsampledChunkFile(pf *parquet.File) bool {
+	_, ok := pf.Schema().Lookup(schema.CountColumn)
+	return ok
+}
+
+// materializeDownsampledChunks reads all 5 aggregate columns (count, sum, min, max, counter)
+// from a downsampled chunk parquet file. For each series, the decoded samples from each
+// aggregate are re-encoded into a separate XOR chunk so that the standard Prometheus query
+// path can iterate them. Each aggregate becomes one chunk in the returned slice.
+func materializeDownsampledChunks(
+	ctx context.Context,
+	m SelectReadMeta,
+	rgi int,
+	mint, maxt int64,
+	rr []rowRange,
+) ([][]chunks.Meta, error) {
+	rowCount := totalRows(rr)
+	rg := m.ChunkPfile.RowGroups()[rgi]
+
+	type aggrCol struct {
+		name    string
+		colName string
+	}
+	aggrCols := []aggrCol{
+		{name: "count", colName: schema.CountColumn},
+		{name: "sum", colName: schema.SumColumn},
+		{name: "min", colName: schema.MinColumn},
+		{name: "max", colName: schema.MaxColumn},
+		{name: "counter", colName: schema.CounterColumn},
+	}
+
+	perColValues := make([][]parquet.Value, len(aggrCols))
+	g, ctx := errgroup.WithContext(ctx)
+	for i, ac := range aggrCols {
+		col, ok := rg.Schema().Lookup(ac.colName)
+		if !ok {
+			continue
+		}
+		cc := rg.ColumnChunks()[col.ColumnIndex]
+		g.Go(func() error {
+			values, err := materializeChunkColumn(
+				ctx, rg, cc, rr,
+				withReaderFromContext(m.ChunkFileReaderFromContext),
+			)
+			if err != nil {
+				return fmt.Errorf("unable to materialize downsampled column %s: %w", ac.colName, err)
+			}
+			perColValues[i] = values
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+
+	// For each row, decode the binary samples from each aggregate column into
+	// an XOR sub-chunk, then wrap all 5 sub-chunks into a single AggrChunk.
+	// This preserves the native Thanos downsampled format so that consumers
+	// can extract individual aggregates via AggrChunk.Get().
+	r := make([][]chunks.Meta, rowCount)
+	for rowIdx := range rowCount {
+		var subChunks [5]chunkenc.Chunk
+		var cmint, cmaxt int64
+		hasData := false
+
+		for colIdx, values := range perColValues {
+			if values == nil {
+				continue
+			}
+			val := values[rowIdx]
+			if val.IsNull() || len(val.ByteArray()) == 0 {
+				continue
+			}
+			isIntColumn := aggrCols[colIdx].name == "count" || aggrCols[colIdx].name == "counter"
+			bs := val.ByteArray()
+			if len(bs) < 8 {
+				continue
+			}
+			_ = binary.BigEndian.Uint64(bs[:8]) // length prefix
+			bs = bs[8:]
+
+			xc := chunkenc.NewXORChunk()
+			app, err := xc.Appender()
+			if err != nil {
+				return nil, fmt.Errorf("row %d, column %s: unable to create XOR appender: %w",
+					rowIdx, aggrCols[colIdx].colName, err)
+			}
+
+			n := 0
+			for len(bs) >= 16 {
+				ts := int64(binary.BigEndian.Uint64(bs[:8]))
+				bs = bs[8:]
+				raw := binary.BigEndian.Uint64(bs[:8])
+				bs = bs[8:]
+
+				if ts < mint || ts > maxt {
+					continue
+				}
+				var v float64
+				if isIntColumn {
+					v = float64(raw)
+				} else {
+					v = math.Float64frombits(raw)
+				}
+				app.Append(ts, v)
+				if !hasData || ts < cmint {
+					cmint = ts
+				}
+				if ts > cmaxt {
+					cmaxt = ts
+				}
+				hasData = true
+				n++
+			}
+			if n > 0 {
+				subChunks[colIdx] = xc
+			}
+		}
+		if !hasData {
+			continue
+		}
+		aggrChk := downsample.EncodeAggrChunk(subChunks)
+		r[rowIdx] = []chunks.Meta{{
+			MinTime: cmint,
+			MaxTime: cmaxt,
+			Chunk:   aggrChk,
+		}}
+	}
 	return r, nil
 }
 

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/thanos-io/thanos/pkg/block/metadata"
 	"github.com/thanos-io/thanos/pkg/compact/downsample"
 
+	"github.com/thanos-io/thanos-parquet-gateway/internal/encoding"
 	"github.com/thanos-io/thanos-parquet-gateway/internal/util"
 	"github.com/thanos-io/thanos-parquet-gateway/locate"
 	"github.com/thanos-io/thanos-parquet-gateway/schema"
@@ -448,5 +450,109 @@ func TestConversionOfDownsampled(t *testing.T) {
 	}
 	if totalRows != int64(10) {
 		t.Fatalf("too few rows: %d", totalRows)
+	}
+}
+
+// TestDownsampledLabelIndexRoundtrip performs an end-to-end test: convert a
+// downsampled TSDB block to parquet, then read the labels file and verify that
+// the encoded label column indices correctly resolve to label columns (not
+// metadata columns like ___cf_meta_hash or ___cf_meta_index).
+//
+// This test catches the off-by-1 bug where LabelHashColumn was missing from
+// DownsampledChunkColumns, causing it to remain in the labels projection and
+// shift all label indices by 1.
+func TestDownsampledLabelIndexRoundtrip(t *testing.T) {
+	bkt, err := filesystem.NewBucket(t.TempDir())
+	if err != nil {
+		t.Fatalf("unable to create bucket: %s", err)
+	}
+	t.Cleanup(func() { _ = bkt.Close() })
+
+	downsampledBlock, cleanup := createDownsampledBlock(t, 3, 1000)
+	defer cleanup()
+	startTime := util.NewDate(2024, 1, 1)
+
+	opts := []ConvertOption{
+		SortBy(labels.MetricName),
+		RowGroupSize(250),
+		RowGroupCount(1),
+		LabelPageBufferSize(units.KiB),
+		Downsampled(true),
+	}
+	if err := ConvertTSDBBlock(t.Context(), bkt, startTime, []Convertible{downsampledBlock}, opts...); err != nil {
+		t.Fatalf("unable to convert tsdb block: %s", err)
+	}
+
+	discoverer := locate.NewDiscoverer(bkt)
+	if err := discoverer.Discover(t.Context()); err != nil {
+		t.Fatalf("unable to discover parquet blocks: %s", err)
+	}
+	metas := discoverer.Metas()
+	if n := len(metas); n != 1 {
+		t.Fatalf("expected 1 meta, got %d", n)
+	}
+	meta := metas[slices.Collect(maps.Keys(metas))[0]]
+
+	lf, err := loadParquetFile(t.Context(), bkt, schema.LabelsPfileNameForShard(meta.Name, 0))
+	if err != nil {
+		t.Fatalf("unable to load label parquet file: %s", err)
+	}
+
+	labelsSchema := lf.Schema()
+
+	// Verify that LabelHashColumn is NOT in the labels file (it should be in chunks file)
+	if _, ok := labelsSchema.Lookup(schema.LabelHashColumn); ok {
+		t.Fatalf("labels file should not contain %s (it belongs in chunks file)", schema.LabelHashColumn)
+	}
+
+	// Read the label index column and verify all decoded indices point to label columns
+	lc, ok := labelsSchema.Lookup(schema.LabelIndexColumn)
+	if !ok {
+		t.Fatalf("labels file missing %s", schema.LabelIndexColumn)
+	}
+
+	for _, rg := range lf.RowGroups() {
+		cc := rg.ColumnChunks()[lc.ColumnIndex]
+		pages := cc.Pages()
+		defer pages.Close()
+
+		for {
+			page, err := pages.ReadPage()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("unable to read page: %s", err)
+			}
+
+			values := page.Values()
+			buf := make([]parquet.Value, page.NumValues())
+			n, err := values.ReadValues(buf)
+			if err != nil && err != io.EOF {
+				t.Fatalf("unable to read values: %s", err)
+			}
+
+			allCols := labelsSchema.Columns()
+			for _, v := range buf[:n] {
+				if v.IsNull() {
+					continue
+				}
+				idxs, err := encoding.DecodeLabelColumnIndex(v.ByteArray())
+				if err != nil {
+					t.Fatalf("unable to decode label column index: %s", err)
+				}
+
+				for _, idx := range idxs {
+					if idx < 0 || idx >= len(allCols) {
+						t.Fatalf("decoded label index %d out of range [0, %d)", idx, len(allCols))
+					}
+					colName := allCols[idx][0]
+					if !strings.HasPrefix(colName, schema.LabelColumnPrefix) {
+						t.Fatalf("decoded label index %d points to non-label column %q (expected prefix %s)",
+							idx, colName, schema.LabelColumnPrefix)
+					}
+				}
+			}
+		}
 	}
 }
